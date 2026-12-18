@@ -11,10 +11,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for f in patch-module.diff patch-code.diff patch-ui.diff; do
-            if [ -f "$f" ]; then git apply "$f"; fi
+          for f in patch-a.diff patch-b.diff patch-c.diff patch-ui.diff; do
+            if [ -f "$f" ]; then git apply "$f" || exit 1; fi
           done
-          rm -f patch-module.diff patch-code.diff patch-ui.diff .github/workflows/apply-patch.yml
+          rm -f patch-a.diff patch-b.diff patch-c.diff patch-ui.diff .github/workflows/apply-patch.yml
           mkdir -p logs/fixture
           cp app.js index.html styles.css logs/fixture/
           git add -A
