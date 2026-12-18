@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A best-effort Tesco Reduced to Clear tracker for New Malden Extra, with daily snapshots and a browser watchlist.">
+  <meta name="description" content="A Tesco Reduced to Clear tracker for New Malden Extra, with daily snapshots and a browser watchlist.">
   <meta name="theme-color" content="#00539f">
   <title>Reduced to Clear · New Malden Extra</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -33,7 +33,7 @@
 
       <div class="hero">
         <div class="hero__ticket" aria-live="polite">
-          <span class="ticket__label">Reduced to Clear · best-effort count</span>
+          <span class="ticket__label" id="ticket-label">Reduced to Clear · count</span>
           <strong id="total-count">—</strong>
           <span class="ticket__sub" id="snapshot-time">Loading scan data…</span>
         </div>
@@ -45,7 +45,7 @@
             <div><dt>Out of stock</dt><dd id="stat-out-of-stock">—</dd></div>
             <div><dt>Stock unknown</dt><dd id="stat-unknown">—</dd></div>
           </dl>
-          <p class="limit-note">Best-effort count, not a full catalogue. Online stock is Tesco's hourly snapshot and can be wrong. Hidden or in-store-only items may not appear.</p>
+          <p class="limit-note" id="limit-note">Online stock is Tesco's hourly snapshot and can be wrong. Hidden or in-store-only items may not appear.</p>
         </div>
       </div>
     </header>
@@ -189,7 +189,7 @@
           <p id="data-note">Data comes from saved Tesco scan snapshots. Nothing is filled in by hand.</p>
         </div>
         <ul class="limits-list">
-          <li><strong>Best-effort count.</strong> The scanner uses search seeds and capped pages. The total is not a guaranteed full catalogue, and it can change between scans.</li>
+          <li><strong>All-listings online scan.</strong> New scans read every non-Marketplace store category in all 3 sort orders with Tesco's offers filter, walk the sale and clothing searches in all 3 sort orders, and recheck previously known product codes. This is the closest reachable list, not a guarantee of every live clearance product: products hidden from every listing that were never seen before, Marketplace listings and in-store-only reductions remain out of reach. Older saved snapshots are best-effort. Counts can change between scans.</li>
           <li><strong>Hourly online stock.</strong> Online stock is Tesco's hourly snapshot and can be wrong. An online “Out of stock” result is not final. Record what you see in the watchlist as an in-store count.</li>
           <li><strong>Hidden and in-store items.</strong> Products absent from search, and shelf reductions that never reach tesco.com, may not appear. A direct product code can be checked with <code>scan --include-tpnc</code>, then watched here.</li>
           <li><strong>Your watchlist is local.</strong> Stars are stored in this browser on this device. They are not sent to Tesco or GitHub.</li>

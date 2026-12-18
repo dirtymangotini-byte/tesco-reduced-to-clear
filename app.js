@@ -336,8 +336,27 @@
     $("store-name").textContent = state.store.name;
 
     const snapshotTime = formatTimestamp(snapshot.scanned_at || (state.snapshotMeta && state.snapshotMeta.scanned_at));
-    $("snapshot-time").textContent = `${snapshotTime} · best-effort scan`;
+    const coverage = String(summary.coverage || (state.snapshotMeta && state.snapshotMeta.coverage) || "");
+    const expanded = coverage === "expanded";
+    const comprehensive = coverage === "comprehensive";
+    const ticketLabel = $("ticket-label");
+    if (ticketLabel) {
+      ticketLabel.textContent = comprehensive
+        ? "Reduced to Clear · comprehensive online count"
+        : expanded
+        ? "Reduced to Clear · all-listings scan count"
+        : "Reduced to Clear · best-effort count";
+    }
+    $("snapshot-time").textContent = `${snapshotTime} · ${comprehensive ? "comprehensive scan" : expanded ? "all-listings scan" : coverage === "complete" ? "complete seed scan" : "best-effort scan"}`;
     $("snapshot-time").title = snapshot.scanned_at_uk || snapshot.scanned_at || "";
+    const limitNote = $("limit-note");
+    if (limitNote) {
+      limitNote.textContent = comprehensive
+        ? "Comprehensive online scan of all non-Marketplace store categories. Marketplace, hidden or in-store-only items are out of reach. Online stock is Tesco's hourly snapshot and can be wrong."
+        : expanded
+        ? "All-listings scan: every non-Marketplace store category was read in all 3 sort orders, sale/clothing searches were walked in all 3 sort orders, and previously known product codes were rechecked. Products hidden from every listing that were never seen before, Marketplace items and in-store-only reductions remain out of reach. Online stock is Tesco's hourly snapshot and can be wrong."
+        : "Best-effort count, not a full catalogue. Online stock is Tesco's hourly snapshot and can be wrong. Hidden or in-store-only items may not appear.";
+    }
 
     const counts = { IN_STOCK: 0, LOW_STOCK: 0, OUT_OF_STOCK: 0, UNKNOWN: 0 };
     for (const product of products) counts[normalizeStock(product.stock_status)] += 1;

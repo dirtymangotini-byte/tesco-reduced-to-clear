@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from tesco_categories import OFFERS_FILTER, run_category_scan
+
 ROOT = Path(__file__).resolve().parent
 ENDPOINT = "https://xapi.tesco.com/"
 # Public website client key. It is sent by tesco.com's own browser code and
@@ -55,9 +57,9 @@ PRODUCT_FIELDS = """
 
 SEARCH_QUERY = """
 query Search($query: String!, $page: Int = 1, $count: Int, $facet: ID,
-             $sortBy: String, $storeId: ID, $appliedFacetArgs: [AppliedFacetArgs]) {
+             $sortBy: String, $storeId: ID, $filterCriteria: [filterCriteria]) {
   search(query: $query, page: $page, count: $count, facet: $facet,
-         sortBy: $sortBy, storeId: $storeId, appliedFacetArgs: $appliedFacetArgs) {
+         sortBy: $sortBy, storeId: $storeId, filterCriteria: $filterCriteria) {
     info { total page count pageSize }
     results {
       node {
@@ -462,6 +464,9 @@ class XapiClient:
         return results
 
 
+OFFERS_ONLY_FILTER = [{"name": "offers", "values": ["true"]}]
+
+
 def search_op(
     query: str,
     page: int,
@@ -470,6 +475,7 @@ def search_op(
     offer_only: bool = True,
     sort_by: str | None = "price-ascending",
     count: int = PAGE_SIZE,
+    ghs_only: bool = True,
 ) -> dict[str, Any]:
     variables: dict[str, Any] = {
         "query": query,
@@ -482,7 +488,7 @@ def search_op(
     if sort_by:
         variables["sortBy"] = sort_by
     if offer_only:
-        variables["appliedFacetArgs"] = [{"id": "offer", "values": ["true"]}]
+        variables["filterCriteria"] = OFFERS_FILTER if ghs_only else OFFERS_ONLY_FILTER
     return {
         "operationName": "Search",
         "variables": variables,
@@ -498,6 +504,53 @@ def product_op(tpnc: str, store_id: str) -> dict[str, Any]:
         "extensions": {"mfeName": "mfe-pdp"},
         "query": PRODUCT_QUERY,
     }
+
+
+def bulk_product_op(tpncs: list[str], store_id: str) -> dict[str, Any]:
+    """One GraphQL operation that checks up to 10 TPNCs (Tesco's alias limit)."""
+    if not tpncs or len(tpncs) > 10:
+        raise ValueError("bulk_product_op needs 1 to 10 product codes.")
+    lines = ["query BulkProducts($storeId: ID) {"]
+    for index, tpnc in enumerate(tpncs):
+        safe = re.sub(r"\D", "", str(tpnc))
+        if not safe:
+            raise ConfigError(f"Invalid product ID for bulk lookup: {tpnc!r}")
+        lines.append(
+            f'  p{index}: product(tpnc: "{safe}", storeId: $storeId) {{\n'
+            f"    __typename\n    ... on ProductInterface {{ __FIELDS__ }}\n  }}".replace("__FIELDS__", PRODUCT_FIELDS)
+        )
+    lines.append("}")
+    return {
+        "operationName": "BulkProducts",
+        "variables": {"storeId": store_id},
+        "extensions": {"mfeName": "mfe-pdp"},
+        "query": "\n".join(lines),
+    }
+
+
+CARRY_FORWARD_LIMIT = 3000
+
+
+def previous_snapshot_tpncs(store_key: str) -> list[str]:
+    """Collect recent known TPNCs so unlisted products can be rechecked."""
+    snapshots_root = ROOT / "data" / "snapshots" / store_key
+    seen: dict[str, None] = {}
+    if snapshots_root.exists():
+        for snapshot_dir in sorted(snapshots_root.iterdir(), reverse=True):
+            path = snapshot_dir / "products.json"
+            if not path.is_file():
+                continue
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            for row in payload.get("products") or []:
+                tpnc = str(row.get("tpnc") or "")
+                if tpnc.isdigit() and tpnc not in seen:
+                    seen[tpnc] = None
+                    if len(seen) >= CARRY_FORWARD_LIMIT:
+                        return list(seen)
+    return list(seen)
 
 
 def rtc_promotions(node: dict[str, Any]) -> list[dict[str, Any]]:
@@ -814,6 +867,253 @@ def run_scan(
     }
 
 
+def run_category_scan_store(
+    client: XapiClient,
+    store: dict[str, str],
+    include_tpnc: list[str] | None = None,
+) -> dict[str, Any]:
+    """Walk every non-Marketplace category in all sort orders, plus known IDs."""
+    include_tpnc = include_tpnc or []
+    started = utc_now()
+    rows: dict[str, dict[str, Any]] = {}
+    marketplace_rows: dict[str, dict[str, Any]] = {}
+    seen_nodes = 0
+    rtc_hits = 0
+
+    def absorb(nodes: list[dict[str, Any]]) -> None:
+        nonlocal seen_nodes, rtc_hits
+        seen_nodes += len(nodes)
+        for node in nodes:
+            if not has_rtc(node):
+                continue
+            rtc_hits += 1
+            row = product_row(node, store)
+            if not row["tpnc"]:
+                continue
+            target = marketplace_rows if row["is_marketplace"] else rows
+            target.setdefault(row["tpnc"], row)
+
+    print(f"Scanning the full category tree for {store['name']} (store {store['store_id']})...", file=sys.stderr)
+    coverage = run_category_scan(client, store["store_id"], PRODUCT_FIELDS, absorb)
+
+    # Supplementary search walks catch products that the category listing shards hide.
+    search_entries: list[dict[str, Any]] = []
+    search_pages = 0
+    search_ok = True
+    for query in ("sale", "clothing"):
+        for sort_by in ("price-ascending", "price-descending", "relevance"):
+            label = f'"{query}" ({sort_by})'
+            print(f"  Search supplement {label}...", file=sys.stderr)
+            entry: dict[str, Any] = {
+                "query": query,
+                "sort_by": sort_by,
+                "total_matches": None,
+                "pages_read": 0,
+                "pages_available": 0,
+                "rtc_rows_seen": 0,
+                "complete": False,
+                "error": "",
+            }
+            search_entries.append(entry)
+            try:
+                first_data = client.execute(
+                    [search_op(query, 1, store["store_id"], offer_only=True, sort_by=sort_by, ghs_only=False)]
+                )[0]
+            except Exception as exc:  # noqa: BLE001
+                entry["error"] = short_error(exc)
+                search_ok = False
+                continue
+            info, nodes = search_info(first_data)
+            absorb(nodes)
+            search_pages += 1
+            entry["pages_read"] = 1
+            total_raw = info.get("total")
+            total = int(total_raw) if isinstance(total_raw, (int, float)) else None
+            entry["total_matches"] = total
+            if total is None:
+                entry["error"] = "No total returned"
+                search_ok = False
+                continue
+            pages_available = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE) if total > 0 else 1
+            target_pages = min(pages_available, SAFETY_ALL_PAGES)
+            entry["pages_available"] = pages_available
+            if pages_available > target_pages:
+                entry["error"] = f"Stopped at safety cap {SAFETY_ALL_PAGES} pages"
+            remaining = [
+                search_op(query, page, store["store_id"], offer_only=True, sort_by=sort_by, ghs_only=False)
+                for page in range(2, target_pages + 1)
+            ]
+            if remaining:
+                try:
+                    results = client.execute(remaining)
+                except Exception as exc:  # noqa: BLE001
+                    entry["error"] = short_error(exc)
+                    results = []
+                for data in results:
+                    _info, page_nodes = search_info(data)
+                    absorb(page_nodes)
+                    search_pages += 1
+                    entry["pages_read"] += 1
+            entry["complete"] = pages_available <= target_pages and not entry["error"]
+            if not entry["complete"]:
+                search_ok = False
+
+    included_found = 0
+    if include_tpnc:
+        print(f"  Checking {len(include_tpnc)} supplied product ID(s)...", file=sys.stderr)
+        product_results = client.execute([product_op(tpnc, store["store_id"]) for tpnc in include_tpnc])
+        for data in product_results:
+            seen_nodes += 1
+            node = (data or {}).get("product") if isinstance(data, dict) else None
+            if not isinstance(node, dict) or not has_rtc(node):
+                continue
+            included_found += 1
+            row = product_row(node, store)
+            if not row["tpnc"]:
+                continue
+            target = marketplace_rows if row["is_marketplace"] else rows
+            target.setdefault(row["tpnc"], row)
+
+    # Recheck recent snapshot TPNCs: this keeps unlisted products that are still RTC.
+    known = previous_snapshot_tpncs(store["key"])
+    include_set = set(include_tpnc)
+    carry_candidates = [tpnc for tpnc in known if tpnc not in include_set]
+    carried_checked = 0
+    carried_rtc = 0
+    carried_errors: list[str] = []
+    if carry_candidates:
+        print(
+            f"  Rechecking {len(carry_candidates)} previously known product ID(s) in bulk...",
+            file=sys.stderr,
+        )
+        for batch_start in range(0, len(carry_candidates), 200):
+            batch_tpncs = carry_candidates[batch_start : batch_start + 200]
+            ops = [
+                bulk_product_op(batch_tpncs[i : i + 10], store["store_id"])
+                for i in range(0, len(batch_tpncs), 10)
+            ]
+            try:
+                payloads = client.execute(ops)
+            except Exception as exc:  # noqa: BLE001
+                payloads = []
+                for op in ops:
+                    try:
+                        payloads.append(client.execute([op])[0])
+                    except Exception as single_exc:  # noqa: BLE001
+                        carried_errors.append(short_error(single_exc))
+                        payloads.append(None)
+            for payload in payloads:
+                if not isinstance(payload, dict):
+                    continue
+                for index in range(10):
+                    node = payload.get(f"p{index}")
+                    if not isinstance(node, dict):
+                        continue
+                    carried_checked += 1
+                    if has_rtc(node):
+                        carried_rtc += 1
+                        absorb([node])
+            if not carried_errors:
+                print(
+                    f"    {min(batch_start + 200, len(carry_candidates))}/{len(carry_candidates)} rechecked",
+                    file=sys.stderr,
+                )
+
+    final_rows = sorted(
+        rows.values(),
+        key=lambda row: (
+            STOCK_RANK.get(row["stock_status"], 9),
+            row["category_path"].lower(),
+            row["name"].lower(),
+            row["tpnc"],
+        ),
+    )
+    finished = utc_now()
+
+    stock_counts = Counter(row["stock_status"] for row in final_rows)
+    top_counts = Counter(
+        row["category_path"].split(" > ")[0] if row["category_path"] else "(unknown)" for row in final_rows
+    )
+    category_complete = bool(coverage.get("complete"))
+    excluded = coverage.get("excluded_superdepartments") or []
+    expanded_complete = category_complete and search_ok
+    if expanded_complete:
+        coverage_note = (
+            f"Walked all {coverage['taxonomy_roots_walked']} non-Marketplace superdepartments by category "
+            f"in {len(coverage['category_coverage'][0]['sorts']) if coverage['category_coverage'] else 3} sort orders "
+            f"with the offers and productSource Ghs filters; {coverage['categories_walked']} category lists were "
+            f"read to the end ({coverage['categories_split']} capped lists split into children, "
+            f"{coverage['categories_capped']} capped leaf shelves). "
+            f"Also walked the sale and clothing searches in 3 sort orders and rechecked {carried_checked} "
+            f"previously known product codes ({carried_rtc} still Reduced to Clear). "
+            f"Excluded superdepartments: {', '.join(excluded) or 'none'}. "
+            "Products hidden from every online listing that were never seen before, and in-store-only "
+            "reductions, cannot be reached."
+        )
+    else:
+        coverage_note = (
+            f"Scan incomplete: categories {coverage['categories_walked']} walked, "
+            f"{coverage['categories_split']} split, {coverage['categories_capped']} capped leaf shelves, "
+            f"{coverage['categories_errors']} errors; supplementary searches complete: {search_ok}. "
+            f"Excluded superdepartments: {', '.join(excluded) or 'none'}. "
+            "See category_coverage in the snapshot summary."
+        )
+
+    summary: dict[str, Any] = {
+        "store": {"key": store["key"], "name": store["name"], "store_id": store["store_id"], "address": store["address"]},
+        "scanned_at": iso_z(started),
+        "scanned_at_uk": uk_time(started),
+        "finished_at": iso_z(finished),
+        "total_rtc_products": len(final_rows),
+        "in_stock": stock_counts.get("IN_STOCK", 0),
+        "low_stock": stock_counts.get("LOW_STOCK", 0),
+        "out_of_stock": stock_counts.get("OUT_OF_STOCK", 0),
+        "stock_unknown": stock_counts.get("UNKNOWN", 0),
+        "marketplace_rtc_skipped": len(marketplace_rows),
+        "rtc_rows_seen_before_dedupe": rtc_hits,
+        "search_seeds": 0,
+        "seeds_complete": 0,
+        "seeds_capped": 0,
+        "pages_scanned": coverage["category_pages_scanned"] + search_pages,
+        "result_nodes_inspected": seen_nodes,
+        "included_tpnc_requested": len(include_tpnc),
+        "included_tpnc_rtc": included_found,
+        "included_tpnc": include_tpnc,
+        "http_requests": client.http_requests,
+        "cache_hits": client.cache_hits,
+        "coverage": "expanded" if expanded_complete else "partial",
+        "coverage_note": coverage_note,
+        "mode": "expanded",
+        "scan_method": "category",
+        "category_coverage_complete": category_complete,
+        "taxonomy_roots_total": coverage["taxonomy_roots_total"],
+        "taxonomy_roots_walked": coverage["taxonomy_roots_walked"],
+        "excluded_superdepartments": excluded,
+        "categories_walked": coverage["categories_walked"],
+        "categories_split": coverage["categories_split"],
+        "categories_capped": coverage["categories_capped"],
+        "categories_errors": coverage["categories_errors"],
+        "category_pages_scanned": coverage["category_pages_scanned"],
+        "category_rows_inspected": coverage["category_rows_inspected"],
+        "category_errors": coverage["errors"],
+        "category_coverage": coverage["category_coverage"],
+        "search_supplement_pages_scanned": search_pages,
+        "search_supplement_complete": search_ok,
+        "search_supplement_queries": search_entries,
+        "carried_forward_checked": carried_checked,
+        "carried_forward_rtc": carried_rtc,
+        "carried_forward_errors": carried_errors,
+        "top_categories": dict(top_counts.most_common()),
+        "search_coverage": [],
+    }
+
+    return {
+        "summary": summary,
+        "products": final_rows,
+        "marketplace_products": sorted(marketplace_rows.values(), key=lambda row: row["name"].lower()),
+    }
+
+
 def csv_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": row["name"],
@@ -863,17 +1163,48 @@ def summary_text(summary: dict[str, Any], paths: dict[str, str]) -> str:
         f"{summary['in_stock']} in stock, {summary['low_stock']} low stock, "
         f"{summary['out_of_stock']} out of stock, {summary['stock_unknown']} unknown",
         f"Marketplace Reduced to Clear rows skipped: {summary['marketplace_rtc_skipped']}",
-        f"Search: {summary['pages_scanned']} pages across {summary['search_seeds']} seeds; "
-        f"{summary['result_nodes_inspected']} result rows inspected; "
-        f"{summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
     ]
-    if summary["coverage"] == "complete":
-        lines.append(f"Coverage: all {summary['search_seeds']} seeds walked to the end.")
-    else:
-        lines.append(
-            f"Coverage: best-effort ({summary['seeds_complete']} seeds walked to the end, "
-            f"{summary['seeds_capped']} stopped at page caps)."
+    if summary.get("scan_method") == "category":
+        excluded = ", ".join(summary.get("excluded_superdepartments") or []) or "none"
+        lines.extend(
+            [
+                f"Category scan: {summary['category_pages_scanned']} pages; "
+                f"{summary['category_rows_inspected']} category rows inspected; "
+                f"search supplement: {summary.get('search_supplement_pages_scanned', 0)} pages; "
+                f"total {summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
+                f"Categories: {summary['taxonomy_roots_walked']} of {summary['taxonomy_roots_total']} "
+                f"superdepartments walked in 3 sort orders; {summary['categories_walked']} category lists read "
+                f"to the end, {summary['categories_split']} capped lists split into children, "
+                f"{summary['categories_capped']} capped leaf shelves, {summary['categories_errors']} errors; "
+                f"excluded: {excluded}",
+                f"Rechecked previous product IDs: {summary.get('carried_forward_checked', 0)} checked, "
+                f"{summary.get('carried_forward_rtc', 0)} still Reduced to Clear",
+            ]
         )
+        if summary["coverage"] == "expanded":
+            lines.append(
+                "Coverage: expanded all-listings scan (all non-Marketplace categories in 3 sort orders, "
+                "sale/clothing searches in 3 sort orders, previous IDs rechecked)."
+            )
+        else:
+            lines.append("Coverage: partial (some lists or searches were not read to the end).")
+        if summary.get("coverage_note"):
+            lines.append(f"Coverage note: {summary['coverage_note']}")
+    else:
+        lines.extend(
+            [
+                f"Search: {summary['pages_scanned']} pages across {summary['search_seeds']} seeds; "
+                f"{summary['result_nodes_inspected']} result rows inspected; "
+                f"{summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
+            ]
+        )
+        if summary["coverage"] == "complete":
+            lines.append(f"Coverage: all {summary['search_seeds']} seeds walked to the end.")
+        else:
+            lines.append(
+                f"Coverage: best-effort ({summary['seeds_complete']} seeds walked to the end, "
+                f"{summary['seeds_capped']} stopped at page caps)."
+            )
     if summary.get("included_tpnc_requested"):
         lines.append(
             f"Supplied product IDs checked: {summary['included_tpnc_requested']} requested, "
@@ -883,7 +1214,7 @@ def summary_text(summary: dict[str, Any], paths: dict[str, str]) -> str:
         lines.append("Top categories:")
         for name, count in summary["top_categories"].items():
             lines.append(f"  {count:4d}  {name}")
-    if summary["coverage"] != "complete":
+    if summary.get("scan_method") != "category" and summary["coverage"] != "complete":
         lines.append("Note: capped seeds mean this is a best-effort list, not a guaranteed full catalogue.")
     lines.append(f"CSV:  {paths['csv']}")
     lines.append(f"JSON: {paths['json']}")
@@ -969,7 +1300,6 @@ def save_scan(result: dict[str, Any], store: dict[str, str], started: datetime, 
 
 def cmd_scan(args: argparse.Namespace, client: XapiClient, store: dict[str, str]) -> int:
     deep = not args.quick
-    tasks = build_tasks(deep=deep)
     include_tpnc: list[str] = []
     for tpnc in store.get("include_tpnc") or []:
         tpnc = str(tpnc)
@@ -983,7 +1313,10 @@ def cmd_scan(args: argparse.Namespace, client: XapiClient, store: dict[str, str]
                 raise ConfigError(f"--include-tpnc needs numeric product IDs (TPNC), got: {tpnc}")
             if tpnc not in include_tpnc:
                 include_tpnc.append(tpnc)
-    result = run_scan(client, store, tasks, deep=deep, include_tpnc=include_tpnc)
+    if args.quick:
+        result = run_scan(client, store, build_tasks(deep=False), deep=False, include_tpnc=include_tpnc)
+    else:
+        result = run_category_scan_store(client, store, include_tpnc=include_tpnc)
     started = datetime.strptime(result["summary"]["scanned_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     paths = save_scan(result, store, started, ROOT / "data" / "snapshots")
     print(summary_text(result["summary"], paths))
@@ -1140,7 +1473,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_options(scan, suppress=True)
     scan.add_argument("--store", help="Store key from stores.json or numeric Tesco store ID (bID)")
     scan.add_argument("--store-name", help="Display name for a numeric store")
-    scan.add_argument("--quick", action="store_true", help="Faster scan with shorter page caps and fewer seed words")
+    scan.add_argument("--quick", action="store_true", help="Legacy fast seed scan (not comprehensive)")
     scan.add_argument(
         "--include-tpnc",
         action="append",
