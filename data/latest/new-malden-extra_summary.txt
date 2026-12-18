@@ -1,17 +1,17 @@
 Tesco Reduced to Clear - New Malden Extra (store 2934)
-Scanned: 18/12/2026 18:59 GMT (2026-12-18T18:59:36Z)
-Products found: 1690
-Stock: 1060 in stock, 471 low stock, 25 out of stock, 134 unknown
+Scanned: 18/12/2026 19:22 GMT (2026-12-18T19:22:31Z)
+Products found: 1631
+Stock: 1006 in stock, 461 low stock, 25 out of stock, 139 unknown
 Marketplace Reduced to Clear rows skipped: 0
-Search: 104 pages across 57 seeds; 11734 result rows inspected; 36 HTTP requests, 0 cache hits
+Search: 104 pages across 57 seeds; 11698 result rows inspected; 36 HTTP requests, 0 cache hits
 Coverage: best-effort (19 seeds walked to the end, 38 stopped at page caps).
 Supplied product IDs checked: 2 requested, 2 with Reduced to Clear.
 Top categories:
-  1662  Clothing & Accessories
+  1603  Clothing & Accessories
     23  Parties & Seasonal
      4  Home & Furniture
      1  (unknown)
 Note: capped seeds mean this is a best-effort list, not a guaranteed full catalogue.
-CSV:  data/snapshots/new-malden-extra/2026-12-18_185936/products.csv
-JSON: data/snapshots/new-malden-extra/2026-12-18_185936/products.json
-Summary JSON: data/snapshots/new-malden-extra/2026-12-18_185936/summary.json
+CSV:  data/snapshots/new-malden-extra/2026-12-18_192231/products.csv
+JSON: data/snapshots/new-malden-extra/2026-12-18_192231/products.json
+Summary JSON: data/snapshots/new-malden-extra/2026-12-18_192231/summary.json
