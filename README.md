@@ -18,7 +18,7 @@ Open [index.html](index.html) in a browser. It reads the compact files in [data/
 - **Store price history** section: click any product name, a top price-drop/price-rise card, or a product in the full-store search to open its saved price chart. The chart shows only saved scans and states its first recorded date and scan count. Current price, lowest recorded price, highest recorded price, stock and the list of price changes use the same saved scans; no earlier prices are invented.
 - Top price-drop and top price-rise lists compare the latest saved scan with the saved scan before it, using all saved full-store and Reduced to Clear scans.
 - Search every product in the latest full-store scan by name, TPNC, category or brand. The full-store catalog is lazy-loaded from monthly history files, so the initial page stays small.
-- The live page shows the latest clearance scan, with **2,375** items for New Malden Extra on 18 December 2026, 21:08 GMT. The count is an all-listings scan count, not a guaranteed full catalogue.
+- The live page shows the latest clearance scan, with **2,402** items for New Malden Extra on 18 December 2026, 21:59 GMT, plus the saved price history for **37,203** products (first recorded 18 December 2026, 18:59 GMT). The clearance count is an all-listings scan count, not a guaranteed full catalogue.
 
 The page shows its limits next to the data. A new **all-listings** snapshot says **all-listings scan count** and explains that products hidden from every listing (that were never seen before), Marketplace items and in-store-only items are out of reach. Older snapshots keep the **best-effort** label. Online stock is Tesco's hourly snapshot and can be wrong. Price history is only as long as the saved scans: every chart says its first recorded date and saved scan count, and scans before the tracker started cannot be reconstructed.
 
@@ -37,17 +37,17 @@ python3 -m http.server 8000
 
 The page is published on GitHub Pages at <https://dirtymangotini-byte.github.io/tesco-reduced-to-clear/>. See [Publish on GitHub Pages](#publish-on-github-pages).
 
-## Latest result: New Malden Extra (expanded all-listings scan)
+## Latest result: New Malden Extra (RTC scan and full-store price history)
 
-The workflow run on **18 December 2026, 21:08 GMT** scanned **New Malden Extra, store 2934** with the expanded all-listings scanner:
+The workflow run on **18 December 2026** scanned **New Malden Extra, store 2934** with both scanners:
 
-- **2,375** products with a live `Reduced to Clear` promotion
-- Stock at the time of scan: **1,494 in stock, 605 low stock, 28 out of stock, 248 unknown**
-- Snapshot: [products.csv](data/snapshots/new-malden-extra/2026-12-18_210853/products.csv) · [summary.txt](data/snapshots/new-malden-extra/2026-12-18_210853/summary.txt)
-- Scope: all 14 non-Marketplace superdepartments in 3 sort orders, the `sale` and `clothing` searches in 3 sort orders, plus a bulk recheck of 2,356 previously known TPNCs (all still Reduced to Clear).
-- The live page shows this snapshot. Each daily run adds a new snapshot and the page compares it with the previous one.
+- **Reduced to Clear:** **2,402** products with a live `Reduced to Clear` promotion (scan 21:59 GMT). Stock: **1,505 in stock, 593 low stock, 28 out of stock, 276 unknown**. Snapshot: [products.csv](data/snapshots/new-malden-extra/2026-12-18_215907/products.csv) · [summary.txt](data/snapshots/new-malden-extra/2026-12-18_215907/summary.txt). Scope: all 14 non-Marketplace superdepartments in 3 sort orders, the `sale` and `clothing` searches in 3 sort orders, plus a bulk recheck of 2,373 previously known TPNCs (all still Reduced to Clear).
+- **Full-store price history:** **36,413** products reached in **682 category pages** with **163 HTTP requests** (14 superdepartments, 22 lists in 3 sort orders, 1 split, 0 errors, 0 capped, coverage `all-products`; scan 22:05 GMT). Stock: **34,364 in stock, 1,058 low stock, 804 out of stock, 187 unknown**; **1,619** were Reduced to Clear at scan time. History file: [data/history/new-malden-extra/2026-12.json](data/history/new-malden-extra/2026-12.json), **8,219,043 bytes (8.2 MB)** for this first full-store scan. Site history file: [data/site/history/new-malden-extra/2026-12.js](data/site/history/new-malden-extra/2026-12.js), 8,395,356 bytes.
+- **Saved history so far:** **6 scans** (5 Reduced to Clear snapshots from today plus 1 full-store scan), **37,203 products** with saved history, first recorded **18 December 2026, 18:59 GMT**. The top-drop and top-rise lists are empty today because no product changed price between adjacent saved scans; they fill as soon as a saved scan records a change.
+- **Runtime:** the whole workflow run (RTC scan, full-store scan and site build) took about **15 minutes** (21:57–22:12 UTC) with polite pacing and some Tesco rate-limit waits, well inside the 60-minute job timeout. The full-store scan itself took about 8 minutes.
+- The live page shows this snapshot, the history section and the searchable full-store catalog. Each daily run adds a new snapshot and history scan, and the page compares clearance snapshots with the previous one.
 
-**This is an all-listings scan count, not a guarantee of every live clearance product.** Products hidden from every online listing that were never seen before, Marketplace items and in-store-only reductions remain out of reach. See [Limits](#limits).
+**This clearance count is an all-listings scan count, not a guarantee of every live clearance product.** Products hidden from every online listing that were never seen before, Marketplace items and in-store-only reductions remain out of reach. See [Limits](#limits).
 
 ### Bluey Placemat check
 
@@ -85,11 +85,11 @@ python3 tesco_clearance.py scan-all --refresh --batch-size 5 --min-interval 1.2 
 - `data/history/<store>/<YYYY-MM>.json`: `scans` (date, kind, product count), `catalog` (TPNC to name, category, size, unit, brand) and `series` (TPNC to seen scan ranges and compact price/unit-price/stock change events). Every product's price, unit price and stock state for every saved scan can be reconstructed from these events.
 - `data/history/<store>/summary.json`: latest scan counts, coverage and file size.
 
-Size: prices and stock are stored as changes, and unchanged products add only to the seen range. For example, on a one-day history with no price changes, 44,000 products add roughly 0.5 MB per month of catalog plus small scan ranges, not 44,000 full rows per scan. A new month starts a new file, so no single file grows without bound. The repository keeps every month; nothing is pruned.
+Size: prices and stock are stored as changes, and unchanged products add only to the seen range. The first full-store scan for 36,413 products wrote **8.2 MB** for the month (catalog entries plus initial events); later scans in the same month add only changed events and small seen ranges. A new month starts a new file, so no single file grows without bound. The repository keeps every month; nothing is pruned. The generated site history JS is 8.4 MB for this first month and is loaded lazily only when a history view or full-store search needs it.
 
 `scripts/build_site_data.py` merges the repo monthly history with existing Reduced to Clear snapshots (also saved scans), then writes compact monthly site files `data/site/history/<store>/<YYYY-MM>.js` loaded only when needed, plus `history` metadata and top drops/rises in the manifest. The Reduced to Clear snapshots stay in `data/snapshots/` and the existing page list is unchanged.
 
-The first full-store scan is expected to take roughly 10–15 minutes with polite pacing; the daily workflow runs `scan` then `scan-all` under the existing 60-minute job timeout. If a full-store scan ever cannot fit the runtime, `scan-all` can be run alone or split by category/day; the history builder merges scans in date order and needs no single run to cover every category.
+The first full-store scan took about 8 minutes with polite pacing (163 HTTP requests including Tesco rate-limit waits); the daily workflow runs `scan` then `scan-all` under the existing 60-minute job timeout and the first combined run took about 15 minutes. If a full-store scan ever cannot fit the runtime, `scan-all` can be run alone or split by category/day; the history builder merges scans in date order and needs no single run to cover every category.
 
 The default scan walks every non-Marketplace superdepartment through Tesco's category tree with the server-side offers and `productSource: Ghs` filters (Tesco-sourced products, which excludes MarketplaceOnly rows). It reads each list to the end in **all three sort orders** (`price-ascending`, `price-descending`, `relevance`), splits any list that reports Tesco's 10,000 display cap into child categories, and pages capped leaf shelves until Tesco returns an empty page per sort (200 items per page). It also walks the `sale` and `clothing` searches in all three sort orders and bulk-rechecks up to 3,000 previously known product IDs (Tesco allows at most 10 aliases per bulk operation; the client batches 5 operations per request). It keeps products whose promotion text is `Reduced to Clear` and checks the store's `include_tpnc` list. It writes:
 
