@@ -13,6 +13,7 @@ from __future__ import annotations
 import sys
 from typing import Any, Callable
 
+# The taxonomy has five levels; extra depth is harmless.
 TAXONOMY_QUERY = """
 query Taxonomy($storeId: ID) {
   taxonomy(storeId: $storeId) {
@@ -59,11 +60,18 @@ query Category($categoryId: ID!, $storeId: ID, $page: Int = 1, $count: Int,
 
 PAGE_SIZE = 200
 SORT_ORDERS = ("price-ascending", "price-descending", "relevance")
+# Combined with the category id, this returns only Tesco-sourced products with
+# an offer.  productSource=Ghs filters out MarketplaceOnly rows; the tracker
+# skips Marketplace rows by policy and this avoids paging through them.
 OFFERS_FILTER = [
     {"name": "offers", "values": ["true"]},
     {"name": "productSource", "values": ["Ghs"]},
 ]
+# Full-store price history uses the same store/source scope without the offers filter.
+ALL_PRODUCTS_FILTER = [{"name": "productSource", "values": ["Ghs"]}]
+# Tesco's Marketplace rows are skipped by the tracker (as in the legacy scan).
 EXCLUDED_SUPERDEPARTMENTS = {"Marketplace"}
+# Safety guard for capped leaf shelves that keep returning pages past 10,000.
 MAX_CAPPED_LEAF_PAGES = 300
 CAPPED_CHUNK_PAGES = 5
 PAGE_CHUNK_SIZE = 100
@@ -83,7 +91,15 @@ def _category_query(product_fields: str) -> str:
     return CATEGORY_QUERY.replace("__FIELDS__", fields)
 
 
-def category_op(category_id: str, page: int, store_id: str, product_fields: str, count: int = PAGE_SIZE, sort_by: str = "price-ascending") -> dict[str, Any]:
+def category_op(
+    category_id: str,
+    page: int,
+    store_id: str,
+    product_fields: str,
+    count: int = PAGE_SIZE,
+    sort_by: str = "price-ascending",
+    filter_criteria: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     return {
         "operationName": "Category",
         "variables": {
@@ -92,7 +108,7 @@ def category_op(category_id: str, page: int, store_id: str, product_fields: str,
             "page": page,
             "count": count,
             "sortBy": sort_by,
-            "filterCriteria": OFFERS_FILTER,
+            "filterCriteria": OFFERS_FILTER if filter_criteria is None else filter_criteria,
         },
         "extensions": {"mfeName": "mfe-plp"},
         "query": _category_query(product_fields),
@@ -112,7 +128,13 @@ def category_info(data: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return info, nodes
 
 
-def _execute_labeled(client: Any, ops: list[dict[str, Any]], labels: list[str], errors: list[str]) -> list[Any]:
+def _execute_labeled(
+    client: Any,
+    ops: list[dict[str, Any]],
+    labels: list[str],
+    errors: list[str],
+) -> list[Any]:
+    """Run ops, falling back to one-at-a-time so one bad node cannot stop a scan."""
     try:
         return client.execute(ops)
     except Exception as exc:  # noqa: BLE001 - report gateway failures per category
@@ -129,8 +151,18 @@ def _execute_labeled(client: Any, ops: list[dict[str, Any]], labels: list[str], 
         return results
 
 
-def run_category_scan(client: Any, store_id: str, product_fields: str, absorb: Callable[[list[dict[str, Any]]], None]) -> dict[str, Any]:
-    """Walk every non-Marketplace superdepartment for offers at one store."""
+def run_category_scan(
+    client: Any,
+    store_id: str,
+    product_fields: str,
+    absorb: Callable[[list[dict[str, Any]]], None],
+    filter_criteria: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Walk every non-Marketplace superdepartment for one store.
+
+    filter_criteria defaults to Reduced to Clear offers; pass ALL_PRODUCTS_FILTER
+    for the full-store price-history scan.
+    """
     taxonomy_result = client.execute([taxonomy_op(store_id)])[0]
     roots = taxonomy_result.get("taxonomy") if isinstance(taxonomy_result, dict) else None
     if not isinstance(roots, list) or not roots:
@@ -157,8 +189,16 @@ def run_category_scan(client: Any, store_id: str, product_fields: str, absorb: C
     rows_inspected = 0
 
     def make_op(node: dict[str, Any], page: int, sort_by: str) -> dict[str, Any]:
-        return category_op(str(node["id"]), page, store_id, product_fields, sort_by=sort_by)
+        return category_op(
+            str(node["id"]),
+            page,
+            store_id,
+            product_fields,
+            sort_by=sort_by,
+            filter_criteria=filter_criteria,
+        )
 
+    # Breadth-first page 1 (price ascending) for deciding whether to split/walk.
     while frontier:
         ops = [make_op(node, 1, SORT_ORDERS[0]) for node, _ in frontier]
         print(f"  Category page 1 for {len(frontier)} node(s)...", file=sys.stderr)
@@ -218,6 +258,7 @@ def run_category_scan(client: Any, store_id: str, product_fields: str, absorb: C
             entry["outcome"] = "walked"
             entry["pages_available"] = pages_needed * len(SORT_ORDERS)
             if pages_needed <= 1:
+                # Other sorts still need page 1.
                 for sort_by in SORT_ORDERS[1:]:
                     pending_pages.append((node, path, sort_by, 1, entry))
             else:
@@ -229,6 +270,7 @@ def run_category_scan(client: Any, store_id: str, product_fields: str, absorb: C
         if frontier:
             print(f"  Split into {len(frontier)} child categor(y/ies).", file=sys.stderr)
 
+    # Remaining pages for ordinary categories, batched in memory-safe chunks.
     if pending_pages:
         print(f"  Reading {len(pending_pages)} remaining category page(s)...", file=sys.stderr)
         for start in range(0, len(pending_pages), PAGE_CHUNK_SIZE):
@@ -246,11 +288,15 @@ def run_category_scan(client: Any, store_id: str, product_fields: str, absorb: C
                 rows_inspected += len(nodes)
                 entry["pages_read"] += 1
             if (start // PAGE_CHUNK_SIZE) % 3 == 0:
-                print(f"    {min(start + PAGE_CHUNK_SIZE, len(pending_pages))}/{len(pending_pages)} pages done", file=sys.stderr)
+                print(
+                    f"    {min(start + PAGE_CHUNK_SIZE, len(pending_pages))}/{len(pending_pages)} pages done",
+                    file=sys.stderr,
+                )
         for _node, _path, _sort, _page, entry in pending_pages:
             if entry["outcome"] == "walked" and entry["pages_read"] >= entry["pages_available"] and not entry["error"]:
                 entry["complete"] = True
 
+    # Capped leaf shelves: keep paging each sort until Tesco returns an empty page.
     active = list(capped_leaves)
     while active:
         batch_ops: list[dict[str, Any]] = []
@@ -271,7 +317,10 @@ def run_category_scan(client: Any, store_id: str, product_fields: str, absorb: C
                     batch_meta.append((item, sort_by, pages))
         if not batch_ops:
             break
-        print(f"  Capped shelves: fetching {len(batch_ops)} page(s) across {len(active)} leaf shelf(ies)...", file=sys.stderr)
+        print(
+            f"  Capped shelves: fetching {len(batch_ops)} page(s) across {len(active)} leaf shelf(ies)...",
+            file=sys.stderr,
+        )
         labels: list[str] = []
         for item, sort_by, pages in batch_meta:
             labels.extend(f"{item['path']} {sort_by} page {page}" for page in pages)
@@ -303,7 +352,7 @@ def run_category_scan(client: Any, store_id: str, product_fields: str, absorb: C
             if failed:
                 continue
             if finished:
-                item["sort_next_page"][sort_by] = 1
+                item["sort_next_page"][sort_by] = 1  # marker; done_sorts controls it
             else:
                 item["sort_next_page"][sort_by] = (pages[-1] if pages else item["sort_next_page"].get(sort_by, 1)) + 1
                 if item["sort_next_page"][sort_by] > MAX_CAPPED_LEAF_PAGES:

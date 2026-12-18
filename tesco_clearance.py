@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tesco_categories import OFFERS_FILTER, run_category_scan
+from tesco_categories import ALL_PRODUCTS_FILTER, OFFERS_FILTER, run_category_scan
 
 ROOT = Path(__file__).resolve().parent
 ENDPOINT = "https://xapi.tesco.com/"
@@ -1114,6 +1114,351 @@ def run_category_scan_store(
     }
 
 
+STOCK_CODES = ["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK", "UNKNOWN"]
+STOCK_CODE_INDEX = {name: index for index, name in enumerate(STOCK_CODES)}
+
+
+def stock_code(status: Any) -> int:
+    return STOCK_CODE_INDEX.get(str(status or "UNKNOWN").upper(), 3)
+
+
+def all_product_row(node: dict[str, Any], store: dict[str, str]) -> dict[str, Any]:
+    """Flat row for every online product, not only Reduced to Clear items."""
+    price_obj = node.get("price") or {}
+    price = price_obj.get("actual")
+    unit_price = price_obj.get("unitPrice")
+    if price is None:
+        for promo in node.get("promotions") or []:
+            if isinstance(promo, dict):
+                candidate = (promo.get("price") or {}).get("afterDiscount")
+                if isinstance(candidate, (int, float)):
+                    price = candidate
+                    break
+    if unit_price is None:
+        unit_price = price
+    unit_of_measure = str(price_obj.get("unitOfMeasure") or "")
+    availability = node.get("availability") or {}
+    stock_status = str(availability.get("status") or "UNKNOWN")
+    stock_quantity = availability.get("quantity")
+    is_marketplace = node.get("__typename") == "MPProduct" or node.get("superDepartmentName") == "Marketplace"
+    category_parts = [
+        node.get("superDepartmentName"),
+        node.get("departmentName"),
+        node.get("aisleName"),
+        node.get("shelfName"),
+    ]
+    category_path = " > ".join(str(part) for part in category_parts if part)
+    tpnc = str(node.get("tpnc") or "")
+    return {
+        "tpnc": tpnc,
+        "name": str(node.get("title") or "").strip(),
+        "brand": str(node.get("brandName") or ""),
+        "category_path": category_path,
+        # Tesco has no separate size field on ProductInterface; unitOfMeasure is
+        # the pack/unit size Tesco shows (for example 500g, 1l, each).
+        "size": unit_of_measure,
+        "unit_of_measure": unit_of_measure,
+        "price": float(price) if isinstance(price, (int, float)) else None,
+        "unit_price": float(unit_price) if isinstance(unit_price, (int, float)) else None,
+        "stock_status": stock_status,
+        "stock_quantity": int(stock_quantity) if isinstance(stock_quantity, (int, float)) else None,
+        "is_for_sale": bool(node.get("isForSale")),
+        "stock_detail_status": str(node.get("status") or ""),
+        "product_link": f"https://www.tesco.com/shop/en-GB/products/{tpnc}" if tpnc else "",
+        "is_marketplace": is_marketplace,
+        "is_rtc": has_rtc(node),
+        "store_key": store["key"],
+        "store_name": store["name"],
+        "store_id": store["store_id"],
+    }
+
+
+def run_all_products_store(
+    client: XapiClient,
+    store: dict[str, str],
+    include_tpnc: list[str] | None = None,
+) -> dict[str, Any]:
+    """Walk all non-Marketplace categories in 3 sorts for every product."""
+    include_tpnc = include_tpnc or []
+    started = utc_now()
+    rows: dict[str, dict[str, Any]] = {}
+    marketplace_count = 0
+    seen_nodes = 0
+
+    def absorb(nodes: list[dict[str, Any]]) -> None:
+        nonlocal seen_nodes, marketplace_count
+        seen_nodes += len(nodes)
+        for node in nodes:
+            row = all_product_row(node, store)
+            if not row["tpnc"]:
+                continue
+            if row["is_marketplace"]:
+                marketplace_count += 1
+                continue
+            rows.setdefault(row["tpnc"], row)
+
+    print(f"Scanning every online product for {store['name']} (store {store['store_id']})...", file=sys.stderr)
+    coverage = run_category_scan(
+        client,
+        store["store_id"],
+        PRODUCT_FIELDS,
+        absorb,
+        filter_criteria=ALL_PRODUCTS_FILTER,
+    )
+
+    # Include the store's supplied/hidden identifiers in the catalog too.
+    supplied_found = 0
+    if include_tpnc:
+        print(f"  Checking {len(include_tpnc)} supplied product ID(s)...", file=sys.stderr)
+        try:
+            results = client.execute([product_op(tpnc, store["store_id"]) for tpnc in include_tpnc])
+        except Exception as exc:  # noqa: BLE001
+            print(f"  Supplied product lookup warning: {short_error(exc)}", file=sys.stderr)
+            results = []
+        for data in results:
+            seen_nodes += 1
+            node = (data or {}).get("product") if isinstance(data, dict) else None
+            if not isinstance(node, dict):
+                continue
+            row = all_product_row(node, store)
+            if not row["tpnc"] or row["is_marketplace"]:
+                continue
+            supplied_found += 1
+            rows.setdefault(row["tpnc"], row)
+
+    final_rows = sorted(
+        rows.values(),
+        key=lambda row: (row["category_path"].lower(), row["name"].lower(), row["tpnc"]),
+    )
+    finished = utc_now()
+    stock_counts = Counter(row["stock_status"] for row in final_rows)
+    top_counts = Counter(
+        row["category_path"].split(" > ")[0] if row["category_path"] else "(unknown)" for row in final_rows
+    )
+    complete = bool(coverage.get("complete"))
+    excluded = coverage.get("excluded_superdepartments") or []
+    if complete:
+        note = (
+            f"Walked all {coverage['taxonomy_roots_walked']} non-Marketplace superdepartments in 3 sort orders "
+            f"with productSource Ghs (no offers filter); {coverage['categories_walked']} category lists read to the end, "
+            f"{coverage['categories_split']} split, {coverage['categories_capped']} capped, "
+            f"{coverage['categories_errors']} errors. Excluded superdepartments: {', '.join(excluded) or 'none'}. "
+            "Products hidden from every online listing that were never seen before, Marketplace items and "
+            "in-store-only lines cannot be reached."
+        )
+    else:
+        note = (
+            f"Full-store scan incomplete: {coverage['categories_walked']} category lists walked, "
+            f"{coverage['categories_split']} split, {coverage['categories_capped']} capped, "
+            f"{coverage['categories_errors']} errors. Excluded superdepartments: {', '.join(excluded) or 'none'}."
+        )
+    summary: dict[str, Any] = {
+        "store": {"key": store["key"], "name": store["name"], "store_id": store["store_id"], "address": store["address"]},
+        "scanned_at": iso_z(started),
+        "scanned_at_uk": uk_time(started),
+        "finished_at": iso_z(finished),
+        "scan_method": "all-products",
+        "coverage": "all-products" if complete else "partial",
+        "coverage_note": note,
+        "total_products": len(final_rows),
+        "rtc_products": sum(1 for row in final_rows if row.get("is_rtc")),
+        "in_stock": stock_counts.get("IN_STOCK", 0),
+        "low_stock": stock_counts.get("LOW_STOCK", 0),
+        "out_of_stock": stock_counts.get("OUT_OF_STOCK", 0),
+        "stock_unknown": stock_counts.get("UNKNOWN", 0),
+        "marketplace_rows_skipped": marketplace_count,
+        "category_rows_inspected": coverage["category_rows_inspected"],
+        "result_nodes_inspected": seen_nodes,
+        "category_pages_scanned": coverage["category_pages_scanned"],
+        "categories_walked": coverage["categories_walked"],
+        "categories_split": coverage["categories_split"],
+        "categories_capped": coverage["categories_capped"],
+        "categories_errors": coverage["categories_errors"],
+        "category_errors": coverage["errors"],
+        "taxonomy_roots_total": coverage["taxonomy_roots_total"],
+        "taxonomy_roots_walked": coverage["taxonomy_roots_walked"],
+        "excluded_superdepartments": excluded,
+        "http_requests": client.http_requests,
+        "cache_hits": client.cache_hits,
+        "included_tpnc_requested": len(include_tpnc),
+        "included_tpnc_found": supplied_found,
+        "top_categories": dict(top_counts.most_common()),
+    }
+    return {"summary": summary, "products": final_rows}
+
+
+def history_month_path(store_key: str, month: str, root: Path | None = None) -> Path:
+    base = root if root is not None else ROOT / "data" / "history"
+    return base / store_key / f"{month}.json"
+
+
+def update_history_month(store: dict[str, str], rows: list[dict[str, Any]], summary: dict[str, Any], started: datetime) -> dict[str, Any]:
+    """Append one full-store scan to the compact monthly history file.
+
+    Each month keeps scan dates, a product catalog, and compact presence/change
+    events. Every product's price, unit price and stock state for every saved
+    scan can be reconstructed from those events.
+    """
+    month = started.astimezone(timezone.utc).strftime("%Y-%m")
+    path = history_month_path(store["key"], month)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        data = {
+            "version": 1,
+            "store": {"key": store["key"], "name": store["name"], "store_id": store["store_id"], "address": store["address"]},
+            "month": month,
+            "updated_at": "",
+            "scans": [],
+            "catalog": {},
+            "series": {},
+        }
+    scans: list[dict[str, Any]] = data.setdefault("scans", [])
+    catalog: dict[str, list[Any]] = data.setdefault("catalog", {})
+    series_map: dict[str, dict[str, Any]] = data.setdefault("series", {})
+
+    base_id = started.astimezone(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
+    scan_id = base_id
+    counter = 2
+    existing_ids = {str(scan.get("id")) for scan in scans}
+    while scan_id in existing_ids:
+        scan_id = f"{base_id}-{counter}"
+        counter += 1
+    scan_idx = len(scans)
+    scans.append(
+        {
+            "id": scan_id,
+            "at": summary["scanned_at"],
+            "at_uk": summary["scanned_at_uk"],
+            "kind": "store_all",
+            "product_count": summary["total_products"],
+            "rtc_products": summary["rtc_products"],
+            "complete": bool(summary.get("coverage") == "all-products"),
+            "coverage": summary.get("coverage"),
+            "category_pages": summary.get("category_pages_scanned"),
+            "http_requests": summary.get("http_requests"),
+        }
+    )
+
+    for row in rows:
+        tpnc = str(row.get("tpnc") or "")
+        if not tpnc or row.get("is_marketplace"):
+            continue
+        meta = [
+            row.get("name") or "",
+            row.get("category_path") or "",
+            row.get("size") or "",
+            row.get("unit_of_measure") or "",
+            row.get("brand") or "",
+        ]
+        if catalog.get(tpnc) != meta:
+            catalog[tpnc] = meta
+        series = series_map.get(tpnc)
+        if not isinstance(series, dict):
+            series = {"seen": [], "events": []}
+            series_map[tpnc] = series
+        seen = series.setdefault("seen", [])
+        if seen and isinstance(seen[-1], list) and len(seen[-1]) == 2 and seen[-1][1] == scan_idx - 1:
+            seen[-1][1] = scan_idx
+        else:
+            seen.append([scan_idx, scan_idx])
+        events: list[list[Any]] = series.setdefault("events", [])
+        price = row.get("price")
+        unit_price = row.get("unit_price")
+        state = [stock_code(row.get("stock_status")), row.get("stock_quantity")]
+        changed = not events
+        if events:
+            prev = events[-1]
+            prev_price = prev[1] if len(prev) > 1 else None
+            prev_unit = prev[2] if len(prev) > 2 else None
+            prev_stock = prev[3] if len(prev) > 3 else None
+            prev_qty = prev[4] if len(prev) > 4 else None
+            if price is None and prev_price is not None:
+                changed = True
+            elif price is not None and prev_price is None:
+                changed = True
+            elif price is not None and prev_price is not None and abs(float(price) - float(prev_price)) > 0.004:
+                changed = True
+            if unit_price is None and prev_unit is not None:
+                changed = True
+            elif unit_price is not None and prev_unit is None:
+                changed = True
+            elif unit_price is not None and prev_unit is not None and abs(float(unit_price) - float(prev_unit)) > 0.004:
+                changed = True
+            if prev_stock != state[0] or prev_qty != state[1]:
+                changed = True
+        if changed:
+            events.append([scan_idx, price, unit_price, state[0], state[1]])
+
+    data["updated_at"] = summary["scanned_at"]
+    compact = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    path.write_text(compact + "\n", encoding="utf-8")
+
+    summary_path = path.parent / "summary.json"
+    write_json(
+        summary_path,
+        {
+            **summary,
+            "month": month,
+            "history_file": str(path.relative_to(ROOT)),
+            "history_bytes": path.stat().st_size,
+            "month_scans": len(scans),
+            "stored_products": len(series_map),
+        },
+    )
+    return {
+        "month": month,
+        "scan_id": scan_id,
+        "path": path,
+        "summary_path": summary_path,
+        "scan_count_month": len(scans),
+        "catalog_products": len(catalog),
+        "bytes": path.stat().st_size,
+    }
+
+
+def history_summary_text(summary: dict[str, Any], saved: dict[str, Any]) -> str:
+    lines = [
+        f"Tesco full-store price history - {summary['store']['name']} (store {summary['store']['store_id']})",
+        f"Scanned: {summary['scanned_at_uk']} ({summary['scanned_at']})",
+        f"Products found: {summary['total_products']} ({summary['rtc_products']} Reduced to Clear)",
+        f"Stock: {summary['in_stock']} in stock, {summary['low_stock']} low stock, "
+        f"{summary['out_of_stock']} out of stock, {summary['stock_unknown']} unknown",
+        f"Category scan: {summary['category_pages_scanned']} pages; "
+        f"{summary['category_rows_inspected']} category rows inspected; "
+        f"{summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
+        f"Categories: {summary['categories_walked']} lists walked in 3 sort orders; "
+        f"{summary['categories_split']} split, {summary['categories_capped']} capped, "
+        f"{summary['categories_errors']} errors; excluded: {', '.join(summary.get('excluded_superdepartments') or []) or 'none'}",
+        f"Coverage: {'all products reached in walked categories' if summary['coverage'] == 'all-products' else 'partial (see errors)'}",
+        f"Coverage note: {summary['coverage_note']}",
+        f"History file: {saved['path'].relative_to(ROOT)} ({saved['bytes']} bytes, {saved['scan_count_month']} scan(s) this month)",
+    ]
+    return "\n".join(lines)
+
+
+def cmd_scan_all(args: argparse.Namespace, client: XapiClient, store: dict[str, str]) -> int:
+    include_tpnc: list[str] = []
+    for tpnc in store.get("include_tpnc") or []:
+        tpnc = str(tpnc)
+        if re.fullmatch(r"\d{6,12}", tpnc) and tpnc not in include_tpnc:
+            include_tpnc.append(tpnc)
+    for chunk in args.include_tpnc or []:
+        for tpnc in re.split(r"[\s,]+", chunk.strip()):
+            if not tpnc:
+                continue
+            if not re.fullmatch(r"\d{6,12}", tpnc):
+                raise ConfigError(f"--include-tpnc needs numeric product IDs (TPNC), got: {tpnc}")
+            if tpnc not in include_tpnc:
+                include_tpnc.append(tpnc)
+    result = run_all_products_store(client, store, include_tpnc=include_tpnc)
+    started = datetime.strptime(result["summary"]["scanned_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    saved = update_history_month(store, result["products"], result["summary"], started)
+    print(history_summary_text(result["summary"], saved))
+    return 0
+
+
 def csv_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": row["name"],
@@ -1481,6 +1826,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also check specific product IDs (comma-separated or repeated), e.g. from an app link",
     )
     scan.set_defaults(func=cmd_scan)
+
+    scan_all = subs.add_parser("scan-all", help="Scan every online product and append a monthly price-history file")
+    add_common_options(scan_all, suppress=True)
+    scan_all.add_argument("--store", help="Store key from stores.json or numeric Tesco store ID (bID)")
+    scan_all.add_argument("--store-name", help="Display name for a numeric store")
+    scan_all.add_argument(
+        "--include-tpnc",
+        action="append",
+        metavar="TPNC",
+        help="Also check specific hidden product IDs (comma-separated or repeated)",
+    )
+    scan_all.set_defaults(func=cmd_scan_all)
 
     check = subs.add_parser("check", help="Check a search phrase for the label, price, validity and stock")
     add_common_options(check, suppress=True)

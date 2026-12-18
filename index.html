@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A Tesco Reduced to Clear tracker for New Malden Extra, with daily snapshots and a browser watchlist.">
+  <meta name="description" content="A Tesco Reduced to Clear tracker and saved price history for New Malden Extra, with daily snapshots and a browser watchlist.">
   <meta name="theme-color" content="#00539f">
-  <title>Reduced to Clear · New Malden Extra</title>
+  <title>Tesco price history & Reduced to Clear · New Malden Extra</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
@@ -19,7 +19,7 @@
         <div class="brand">
           <span class="brand__mark" aria-hidden="true">RTC</span>
           <div>
-            <p class="brand__kicker">Tesco clearance tracker</p>
+            <p class="brand__kicker">Tesco clearance tracker & price history</p>
             <h1 id="store-name">New Malden Extra</h1>
           </div>
         </div>
@@ -183,6 +183,50 @@
         </aside>
       </section>
 
+      <section class="history" id="price-history" aria-labelledby="history-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="history-heading">Store price history</h2>
+            <p id="history-note">Price history uses only scans this tracker saved. Each chart states its first recorded date and the number of saved scans. No earlier prices are invented.</p>
+          </div>
+          <p id="history-meta" class="history-meta"></p>
+        </div>
+        <div class="history-grid">
+          <div class="history-card">
+            <h3>Top price drops</h3>
+            <p class="history-card__note">Latest saved scan compared with the saved scan before it.</p>
+            <div id="top-drops" class="mover-list"></div>
+          </div>
+          <div class="history-card">
+            <h3>Top price rises</h3>
+            <p class="history-card__note">Latest saved scan compared with the saved scan before it.</p>
+            <div id="top-rises" class="mover-list"></div>
+          </div>
+        </div>
+        <div class="history-browse">
+          <label class="field field--search" for="history-search">
+            <span>Search every product in the latest full-store scan</span>
+            <input id="history-search" type="search" placeholder="Name, TPNC, category or brand…" autocomplete="off">
+          </label>
+          <p id="history-search-note" class="history-search-note">Type at least 2 characters to load the saved full-store catalog.</p>
+          <div id="history-results" class="history-results"></div>
+        </div>
+      </section>
+
+      <div id="history-modal" class="history-modal" hidden>
+        <div class="history-modal__backdrop" data-history-close></div>
+        <div class="history-modal__panel" role="dialog" aria-modal="true" aria-labelledby="history-title" tabindex="-1">
+          <div class="history-modal__head">
+            <div>
+              <h2 id="history-title">Product price history</h2>
+              <p id="history-subtitle"></p>
+            </div>
+            <button type="button" class="ghost-btn" id="history-close" data-history-close>Close</button>
+          </div>
+          <div id="history-content" class="history-modal__body"></div>
+        </div>
+      </div>
+
       <section class="notes" aria-labelledby="limits-heading">
         <div class="notes__head">
           <h2 id="limits-heading">What this page can and cannot show</h2>
@@ -192,13 +236,14 @@
           <li><strong>All-listings online scan.</strong> New scans read every non-Marketplace store category in all 3 sort orders with Tesco's offers filter, walk the sale and clothing searches in all 3 sort orders, and recheck previously known product codes. This is the closest reachable list, not a guarantee of every live clearance product: products hidden from every listing that were never seen before, Marketplace listings and in-store-only reductions remain out of reach. Older saved snapshots are best-effort. Counts can change between scans.</li>
           <li><strong>Hourly online stock.</strong> Online stock is Tesco's hourly snapshot and can be wrong. An online “Out of stock” result is not final. Record what you see in the watchlist as an in-store count.</li>
           <li><strong>Hidden and in-store items.</strong> Products absent from search, and shelf reductions that never reach tesco.com, may not appear. A direct product code can be checked with <code>scan --include-tpnc</code>, then watched here.</li>
+          <li><strong>Price history only shows saved scans.</strong> Each chart states its first recorded date and the number of saved scans. The full-store scan saves every product it reaches; earlier RTC snapshots count as saved scans for the products they contain. Scans before the tracker existed cannot be reconstructed, and hidden or in-store-only products may be missing. History files are split by month so the repository and site can grow without one huge file.</li>
           <li><strong>Your watchlist is local.</strong> Stars are stored in this browser on this device. They are not sent to Tesco or GitHub.</li>
         </ul>
       </section>
     </main>
 
     <footer class="footer">
-      <p>Tesco Reduced to Clear tracker · New Malden Extra (store 2934) · unofficial, read-only tool.</p>
+      <p>Tesco price history & Reduced to Clear tracker · New Malden Extra (store 2934) · unofficial, read-only tool.</p>
       <p id="footer-generated">Snapshot data loads from <code>data/site/</code>.</p>
     </footer>
   </div>

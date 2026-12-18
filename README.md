@@ -1,6 +1,6 @@
-# Tesco Reduced to Clear finder
+# Tesco price history & Reduced to Clear finder
 
-Read-only tool that finds Tesco UK products labelled **Reduced to Clear** for one store. It uses the public JSON gateway that tesco.com's own pages call, so it does not scrape HTML or need a login. A static browser page shows the saved snapshots.
+Read-only tool that builds a saved price history for every online product at one Tesco store, plus the **Reduced to Clear** list. It uses the public JSON gateway that tesco.com's own pages call, so it does not scrape HTML or need a login. A static browser page shows the latest clearance snapshot and the saved price history.
 
 **Live page:** <https://dirtymangotini-byte.github.io/tesco-reduced-to-clear/>
 
@@ -15,9 +15,12 @@ Open [index.html](index.html) in a browser. It reads the compact files in [data/
 - Use the **Add F&F Home Beige Boucle Ottoman Stool With Tray (349677120)** button in the watchlist to star the hidden ottoman in one click. It is not pre-filled, so local storage stays under Mango's control.
 - Record an **in-store count** on any watched item. The count is saved in this browser's local storage and shown beside Tesco's online stock. Online stock is Tesco's hourly snapshot and can be wrong; an online “Out of stock” result is not final. For the ottoman, online says out of stock while Mango saw 3 on the shelf, so the page shows both values and the conflict.
 - Each watchlist card shows the item's price, online stock, in-store count and changes since the previous snapshot (new, price change, stock change, validity change, removed).
-- The live page shows the latest scan, with **2,375** items for New Malden Extra on 18 December 2026, 21:08 GMT. The count is an all-listings scan count, not a guaranteed full catalogue.
+- **Store price history** section: click any product name, a top price-drop/price-rise card, or a product in the full-store search to open its saved price chart. The chart shows only saved scans and states its first recorded date and scan count. Current price, lowest recorded price, highest recorded price, stock and the list of price changes use the same saved scans; no earlier prices are invented.
+- Top price-drop and top price-rise lists compare the latest saved scan with the saved scan before it, using all saved full-store and Reduced to Clear scans.
+- Search every product in the latest full-store scan by name, TPNC, category or brand. The full-store catalog is lazy-loaded from monthly history files, so the initial page stays small.
+- The live page shows the latest clearance scan, with **2,375** items for New Malden Extra on 18 December 2026, 21:08 GMT. The count is an all-listings scan count, not a guaranteed full catalogue.
 
-The page shows its limits next to the data. A new **all-listings** snapshot says **all-listings scan count** and explains that products hidden from every listing (that were never seen before), Marketplace items and in-store-only items are out of reach. Older snapshots keep the **best-effort** label. Online stock is Tesco's hourly snapshot and can be wrong.
+The page shows its limits next to the data. A new **all-listings** snapshot says **all-listings scan count** and explains that products hidden from every listing (that were never seen before), Marketplace items and in-store-only items are out of reach. Older snapshots keep the **best-effort** label. Online stock is Tesco's hourly snapshot and can be wrong. Price history is only as long as the saved scans: every chart says its first recorded date and saved scan count, and scans before the tracker started cannot be reconstructed.
 
 To rebuild the page data after a manual scan:
 
@@ -65,9 +68,28 @@ No online **Bluey Placemat** was found for store 2934. A search for `bluey` retu
 
 Needs Python 3.11+ and no extra packages.
 
+Scan the Reduced to Clear list (unchanged):
+
 ```bash
 python3 tesco_clearance.py scan
 ```
+
+Scan every online product for price history:
+
+```bash
+python3 tesco_clearance.py scan-all --refresh --batch-size 5 --min-interval 1.2 --store new-malden-extra --include-tpnc 330748785,349677120
+```
+
+`scan-all` walks the same non-Marketplace category tree in all 3 sort orders with `filterCriteria: [{"name": "productSource", "values": ["Ghs"]}]` (no `offers` filter). It uses the existing polite batching and pacing and keeps every product it reaches. It writes one compact monthly file per store, with no pruning:
+
+- `data/history/<store>/<YYYY-MM>.json`: `scans` (date, kind, product count), `catalog` (TPNC to name, category, size, unit, brand) and `series` (TPNC to seen scan ranges and compact price/unit-price/stock change events). Every product's price, unit price and stock state for every saved scan can be reconstructed from these events.
+- `data/history/<store>/summary.json`: latest scan counts, coverage and file size.
+
+Size: prices and stock are stored as changes, and unchanged products add only to the seen range. For example, on a one-day history with no price changes, 44,000 products add roughly 0.5 MB per month of catalog plus small scan ranges, not 44,000 full rows per scan. A new month starts a new file, so no single file grows without bound. The repository keeps every month; nothing is pruned.
+
+`scripts/build_site_data.py` merges the repo monthly history with existing Reduced to Clear snapshots (also saved scans), then writes compact monthly site files `data/site/history/<store>/<YYYY-MM>.js` loaded only when needed, plus `history` metadata and top drops/rises in the manifest. The Reduced to Clear snapshots stay in `data/snapshots/` and the existing page list is unchanged.
+
+The first full-store scan is expected to take roughly 10–15 minutes with polite pacing; the daily workflow runs `scan` then `scan-all` under the existing 60-minute job timeout. If a full-store scan ever cannot fit the runtime, `scan-all` can be run alone or split by category/day; the history builder merges scans in date order and needs no single run to cover every category.
 
 The default scan walks every non-Marketplace superdepartment through Tesco's category tree with the server-side offers and `productSource: Ghs` filters (Tesco-sourced products, which excludes MarketplaceOnly rows). It reads each list to the end in **all three sort orders** (`price-ascending`, `price-descending`, `relevance`), splits any list that reports Tesco's 10,000 display cap into child categories, and pages capped leaf shelves until Tesco returns an empty page per sort (200 items per page). It also walks the `sale` and `clothing` searches in all three sort orders and bulk-rechecks up to 3,000 previously known product IDs (Tesco allows at most 10 aliases per bulk operation; the client batches 5 operations per request). It keeps products whose promotion text is `Reduced to Clear` and checks the store's `include_tpnc` list. It writes:
 
@@ -137,9 +159,10 @@ The store number is Tesco's `bID`, for example `https://www.tesco.com/store-loca
 
 [.github/workflows/daily-scan.yml](.github/workflows/daily-scan.yml) runs once a day at **06:17 UTC** and can be started by hand from the Actions tab (Run workflow). It:
 
-1. Runs `python3 tesco_clearance.py scan --refresh --batch-size 5 --min-interval 1.2 --store new-malden-extra --include-tpnc 330748785,349677120`.
-2. Runs `python3 scripts/build_site_data.py`.
-3. Commits the new dated snapshot, latest copies, `data/site/` page data and `data/runs.jsonl`.
+1. Runs `python3 tesco_clearance.py scan --refresh --batch-size 5 --min-interval 1.2 --store new-malden-extra --include-tpnc 330748785,349677120` for the Reduced to Clear list.
+2. Runs `python3 tesco_clearance.py scan-all --refresh --batch-size 5 --min-interval 1.2 --store new-malden-extra --include-tpnc 330748785,349677120` for full-store price history.
+3. Runs `python3 scripts/build_site_data.py`.
+4. Commits the new dated snapshot, monthly history, latest copies, `data/site/` page data and `data/runs.jsonl`.
 
 Setup:
 
@@ -202,6 +225,9 @@ Full probe method and results: [logs/probe-evidence-comprehensive.md](logs/probe
 
 ## Limits
 
+- **Price history starts when a scan was saved.** Each chart states its first recorded date and the number of saved scans. Earlier RTC snapshots count as saved scans for the products in them; the full-store scan adds every product it reaches. No earlier prices are invented.
+- **Full-store coverage still has the same online limits.** A product hidden from every listing, Marketplace-only, or in-store-only can be missing from the full-store scan. Tesco has no separate pack-size field on the product API, so `size` is Tesco's `unitOfMeasure` text (for example `500g`, `1l`, `each`).
+- **Movers compare only the latest two saved scans** that contain a product. A product seen in only one saved scan has no mover entry, and a product missing from the latest scan is not listed as a mover.
 - Only products Tesco shows **online for that store**. In-store shelf reductions that never reach tesco.com cannot be seen, and the app can show lines that tesco.com does not.
 - Online stock is Tesco's hourly snapshot and can be wrong, not a guarantee of what is on the shelf now. An online "Out of stock" result is not final. The scan time is saved with every result. In-store counts are typed by Mango and kept only in this browser's local storage; they are not sent to Tesco or GitHub.
 - A current scan is an **expanded all-listings scan**, not a guarantee of every live clearance product. Every non-Marketplace superdepartment is walked in all 3 sort orders (or split into children until every list is read to the end), the sale/clothing searches are walked in all 3 sort orders, and up to 3,000 known TPNCs are rechecked. The summary states `coverage: expanded` only when every category list and supplementary search reaches its end with no errors. `coverage_note`, `category_coverage` and `search_supplement_queries` record what was walked, split, capped or excluded.

@@ -3,6 +3,8 @@
 
   const STORAGE_KEY = "tesco-rtc-watchlist-v1";
   const SNAPSHOT_GLOBAL = "TESCO_TRACKER_SNAPSHOTS";
+  const HISTORY_GLOBAL = "TESCO_TRACKER_HISTORY";
+  const HISTORY_STOCK_CODES = ["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK", "UNKNOWN"];
   const STOCK_LABELS = {
     IN_STOCK: "In stock",
     LOW_STOCK: "Low stock",
@@ -41,6 +43,10 @@
     watchlist: [],
     storageUnavailable: false,
     snapshotCache: new Map(),
+    historyPromise: null,
+    allProducts: null,
+    allProductsPromise: null,
+    historyQueryTimer: null,
   };
 
   function emptyChanges() {
@@ -106,6 +112,18 @@
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
+    }).format(date);
+  }
+
+  function formatShortDate(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      day: "numeric",
+      month: "short",
+      year: "2-digit",
     }).format(date);
   }
 
@@ -511,7 +529,7 @@
         <button type="button" class="star-btn ${watched ? "is-watched" : ""}" data-watch-tpnc="${escapeHtml(tpnc)}" data-watch-name="${name}" aria-pressed="${watched}" aria-label="${watched ? `Remove ${name} from watchlist` : `Add ${name} to watchlist`}" title="${watched ? "Remove from watchlist" : "Add to watchlist"}">${watched ? "★" : "☆"}</button>
       </td>
       <td class="cell-item" data-label="Item">
-        <p class="item-title"><a href="${url}" target="_blank" rel="noopener">${name}</a></p>
+        <p class="item-title"><button type="button" class="history-link" data-history-tpnc="${escapeHtml(tpnc)}" title="Open saved price history">${name}</button></p>
         ${badges ? `<div class="badges">${badges}</div>` : ""}
         <span class="item-category">${category}</span>
         <span class="item-code">TPNC ${escapeHtml(tpnc)}${brand}</span>
@@ -976,6 +994,466 @@
     return codeMatch ? codeMatch[1] : null;
   }
 
+  function manifestHistory() {
+    return (state.store && state.store.history) || null;
+  }
+
+  function historyMonths() {
+    const history = manifestHistory();
+    return history && Array.isArray(history.months) ? history.months : [];
+  }
+
+  function historyMonthData(monthId) {
+    const storeKey = state.store && state.store.key;
+    const storeHistory = window[HISTORY_GLOBAL] && window[HISTORY_GLOBAL][storeKey];
+    return (storeHistory && storeHistory[monthId]) || null;
+  }
+
+  function loadHistoryMonths() {
+    const months = historyMonths();
+    if (!months.length) return Promise.resolve(false);
+    if (state.historyPromise) return state.historyPromise;
+    state.historyPromise = Promise.all(
+      months.map(
+        (month) =>
+          new Promise((resolve, reject) => {
+            if (historyMonthData(month.id)) {
+              resolve(month.id);
+              return;
+            }
+            const existing = document.querySelector(`script[data-history-month="${String(month.id).replace(/"/g, "")}"]`);
+            if (existing) {
+              existing.addEventListener("load", () => resolve(month.id), { once: true });
+              existing.addEventListener("error", () => reject(new Error(`Could not load ${month.script}.`)), { once: true });
+              return;
+            }
+            const script = document.createElement("script");
+            script.src = month.script;
+            script.async = true;
+            script.dataset.historyMonth = month.id;
+            script.addEventListener(
+              "load",
+              () => {
+                if (historyMonthData(month.id)) resolve(month.id);
+                else reject(new Error(`History file ${month.script} loaded without month ${month.id}.`));
+              },
+              { once: true }
+            );
+            script.addEventListener("error", () => reject(new Error(`Could not load ${month.script}.`)), { once: true });
+            document.head.appendChild(script);
+          })
+      )
+    )
+      .then(() => true)
+      .catch((error) => {
+        state.historyPromise = null;
+        throw error;
+      });
+    return state.historyPromise;
+  }
+
+  function expandRanges(ranges) {
+    const out = [];
+    if (!Array.isArray(ranges)) return out;
+    ranges.forEach((item) => {
+      if (Array.isArray(item) && item.length === 2) {
+        const start = Number(item[0]);
+        const end = Number(item[1]);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return;
+        for (let index = start; index <= end; index += 1) out.push(index);
+      } else if (Number.isFinite(Number(item))) {
+        out.push(Number(item));
+      }
+    });
+    return out;
+  }
+
+  function historyStockStatus(code) {
+    const index = numberOrNull(code);
+    return HISTORY_STOCK_CODES[index] || "UNKNOWN";
+  }
+
+  function reconstructHistory(tpnc) {
+    const months = historyMonths();
+    const points = [];
+    let meta = null;
+    months.forEach((month) => {
+      const data = historyMonthData(month.id);
+      if (!data || !data.series) return;
+      if (data.catalog && data.catalog[tpnc]) meta = data.catalog[tpnc];
+      const series = data.series[tpnc];
+      if (!series) return;
+      const scans = Array.isArray(data.scans) ? data.scans : [];
+      const events = Array.isArray(series.events) ? series.events.slice().sort((a, b) => Number(a[0]) - Number(b[0])) : [];
+      const seen = expandRanges(series.seen).sort((a, b) => a - b);
+      let eventPos = 0;
+      let current = null;
+      seen.forEach((scanIndex) => {
+        while (eventPos < events.length && Number(events[eventPos][0]) <= scanIndex) {
+          current = events[eventPos];
+          eventPos += 1;
+        }
+        const scan = scans[scanIndex];
+        if (!current || !scan) return;
+        const stockStatus = historyStockStatus(current[3]);
+        points.push({
+          at: scan.at || "",
+          at_uk: scan.at_uk || "",
+          scan_id: scan.id || "",
+          kind: scan.kind || "",
+          price: numberOrNull(current[1]),
+          unit_price: numberOrNull(current[2]),
+          stock_status: STOCK_STATUS_LABEL(stockStatus),
+          stock_qty: numberOrNull(current[4]),
+          source: scan.kind === "store_all" ? "Full-store scan" : "Reduced to Clear snapshot",
+        });
+      });
+    });
+    points.sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.scan_id).localeCompare(String(b.scan_id)));
+    const deduped = [];
+    points.forEach((point) => {
+      const last = deduped[deduped.length - 1];
+      if (last && last.at === point.at && last.scan_id === point.scan_id) return;
+      deduped.push(point);
+    });
+    return { tpnc, meta: meta || ["", "", "", "", ""], points: deduped };
+  }
+
+  function STOCK_STATUS_LABEL(status) {
+    return STOCK_LABELS[status] || STOCK_LABELS.UNKNOWN;
+  }
+
+  function latestFullScanRow(tpnc, latestFull) {
+    const monthData = historyMonthData(latestFull.month);
+    if (!monthData || !monthData.series || !monthData.catalog) return null;
+    const scans = Array.isArray(monthData.scans) ? monthData.scans : [];
+    let scanIndex = scans.findIndex((scan) => scan.id === latestFull.id && scan.kind === "store_all");
+    if (scanIndex < 0) {
+      for (let index = scans.length - 1; index >= 0; index -= 1) {
+        if (scans[index].kind === "store_all") {
+          scanIndex = index;
+          break;
+        }
+      }
+    }
+    if (scanIndex < 0) return null;
+    const series = monthData.series[tpnc];
+    if (!series || !expandRanges(series.seen).includes(scanIndex)) return null;
+    const events = (series.events || []).slice().sort((a, b) => Number(a[0]) - Number(b[0]));
+    let state = null;
+    for (let index = 0; index < events.length; index += 1) {
+      if (Number(events[index][0]) <= scanIndex) state = events[index];
+      else break;
+    }
+    if (!state) return null;
+    const meta = monthData.catalog[tpnc] || ["", "", "", "", ""];
+    return {
+      tpnc,
+      name: meta[0] || `TPNC ${tpnc}`,
+      category_path: meta[1] || "",
+      size: meta[2] || "",
+      unit_of_measure: meta[3] || meta[2] || "",
+      brand: meta[4] || "",
+      price: numberOrNull(state[1]),
+      unit_price: numberOrNull(state[2]),
+      stock_status: historyStockStatus(state[3]),
+      stock_quantity: numberOrNull(state[4]),
+    };
+  }
+
+  function ensureAllProducts() {
+    if (state.allProducts) return Promise.resolve(state.allProducts);
+    if (state.allProductsPromise) return state.allProductsPromise;
+    const history = manifestHistory();
+    const latestFull = history && history.latest_full_scan;
+    if (!latestFull) return Promise.resolve([]);
+    state.allProductsPromise = loadHistoryMonths()
+      .then(() => {
+        const monthData = historyMonthData(latestFull.month);
+        const rows = [];
+        if (monthData && monthData.series) {
+          Object.keys(monthData.series).forEach((tpnc) => {
+            const row = latestFullScanRow(tpnc, latestFull);
+            if (row) rows.push(row);
+          });
+        }
+        rows.sort((a, b) => String(a.name).localeCompare(String(b.name)) || String(a.tpnc).localeCompare(String(b.tpnc)));
+        state.allProducts = rows;
+        return rows;
+      })
+      .catch((error) => {
+        state.allProductsPromise = null;
+        throw error;
+      });
+    return state.allProductsPromise;
+  }
+
+  function renderMoverList(containerId, rows, direction) {
+    const container = $(containerId);
+    if (!container) return;
+    if (!Array.isArray(rows) || !rows.length) {
+      container.innerHTML = `<p class="history-empty">${
+        direction === "drop"
+          ? "No price drops are recorded between the latest saved scan and the saved scan before it yet."
+          : "No price rises are recorded between the latest saved scan and the saved scan before it yet."
+      }</p>`;
+      return;
+    }
+    container.innerHTML = rows
+      .map((row) => {
+        const drop = row.change < 0;
+        const badge = drop ? `↓ ${formatMoney(Math.abs(row.change))}` : `↑ ${formatMoney(row.change)}`;
+        const pct = `${drop ? "−" : "+"}${Math.abs(Number(row.percent) || 0).toFixed(1)}%`;
+        const size = row.size ? ` · ${escapeHtml(row.size)}` : "";
+        const category = row.category_path ? ` · ${escapeHtml(row.category_path)}` : "";
+        return `<button type="button" class="mover" data-history-tpnc="${escapeHtml(row.tpnc)}" title="Open saved price history">
+          <span class="mover__top"><span class="mover__name">${escapeHtml(row.name || `TPNC ${row.tpnc}`)}</span><span class="mover__badge ${drop ? "is-drop" : "is-rise"}">${badge} · ${pct}</span></span>
+          <span class="mover__meta">TPNC ${escapeHtml(row.tpnc)}${size}${category}</span>
+          <span class="mover__prices">${formatMoney(row.from_price)} → <strong>${formatMoney(row.to_price)}</strong> <span class="mover__when">${escapeHtml(formatShortDate(row.from_at))} → ${escapeHtml(formatShortDate(row.to_at))}</span></span>
+        </button>`;
+      })
+      .join("");
+  }
+
+  function renderHistoryResults() {
+    const note = $("history-search-note");
+    const results = $("history-results");
+    if (!note || !results) return;
+    const query = ($("history-search") && $("history-search").value) || "";
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const history = manifestHistory();
+    if (!tokens.length || query.trim().length < 2) {
+      results.innerHTML = "";
+      note.textContent = history && history.latest_full_scan
+        ? "Type at least 2 characters to load the saved full-store catalog."
+        : "No full-store scan has been saved yet. The next daily scan will add every product it reaches.";
+      return;
+    }
+    if (!history || !history.latest_full_scan) {
+      results.innerHTML = "";
+      note.textContent = "No full-store scan has been saved yet. The next daily scan will add every product it reaches.";
+      return;
+    }
+    if (!state.allProducts) {
+      note.textContent = "Loading saved full-store scan…";
+      results.innerHTML = "";
+      return;
+    }
+    const matches = state.allProducts.filter((row) => {
+      const haystack = [row.name, row.tpnc, row.brand, row.category_path, row.size, row.unit_of_measure]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+    note.textContent = `${formatNumber(matches.length)} match(es) in the latest full-store scan (${formatNumber(state.allProducts.length)} products saved). Click a product for its saved price history.`;
+    const shown = matches.slice(0, 60);
+    results.innerHTML = shown
+      .map((row) => {
+        const unit =
+          row.unit_price !== null && row.unit_price !== undefined
+            ? `${formatMoney(row.unit_price)} / ${escapeHtml(row.unit_of_measure || "each")}`
+            : "—";
+        return `<button type="button" class="history-result" data-history-tpnc="${escapeHtml(row.tpnc)}">
+          <span class="history-result__main"><strong>${escapeHtml(row.name)}</strong><span>TPNC ${escapeHtml(row.tpnc)}${row.size ? ` · ${escapeHtml(row.size)}` : ""}${row.brand ? ` · ${escapeHtml(row.brand)}` : ""}</span></span>
+          <span class="history-result__meta">${escapeHtml(row.category_path || "No category")}<span>${stockChip(row.stock_status, row.stock_quantity)}</span></span>
+          <span class="history-result__price"><strong>${formatMoney(row.price)}</strong><span>${unit}</span></span>
+        </button>`;
+      })
+      .join("");
+    if (!matches.length) {
+      results.innerHTML = '<p class="history-empty">No saved product in the latest full-store scan matches that search.</p>';
+    } else if (matches.length > shown.length) {
+      results.innerHTML += `<p class="history-empty">Showing the first ${shown.length} of ${formatNumber(matches.length)} matches. Add a word or product code to narrow the list.</p>`;
+    }
+  }
+
+  function renderHistorySection() {
+    const history = manifestHistory();
+    const note = $("history-note");
+    const meta = $("history-meta");
+    if (note) {
+      note.textContent =
+        "Price history uses only scans this tracker saved. Each chart states its first recorded date and the number of saved scans. No earlier prices are invented.";
+    }
+    if (meta) {
+      if (history && history.scan_count) {
+        const fullText = history.full_scan_count
+          ? `${formatNumber(history.full_scan_count)} full-store scan(s)`
+          : "no full-store scan yet";
+        const rtcText = history.rtc_scan_count ? `, ${formatNumber(history.rtc_scan_count)} RTC snapshot(s)` : "";
+        meta.textContent = `${formatNumber(history.scan_count)} saved scan(s) (${fullText}${rtcText}) · ${formatNumber(history.product_count)} product(s) with history · first recorded ${formatTimestamp(history.first_recorded_at)}`;
+      } else {
+        meta.textContent = "No saved price history yet.";
+      }
+    }
+    if (!history) {
+      renderMoverList("top-drops", [], "drop");
+      renderMoverList("top-rises", [], "rise");
+      return;
+    }
+    renderMoverList("top-drops", history.top_drops, "drop");
+    renderMoverList("top-rises", history.top_rises, "rise");
+    renderHistoryResults();
+  }
+
+  function priceChartSvg(points, productName) {
+    if (!points.length) return '<p class="history-empty">No price was recorded in saved scans for this product.</p>';
+    const width = 720;
+    const height = 260;
+    const pad = { left: 62, right: 22, top: 20, bottom: 42 };
+    const prices = points.map((point) => point.price);
+    let min = Math.min(...prices);
+    let max = Math.max(...prices);
+    if (max - min < 0.01) {
+      const padValue = Math.max(0.5, Math.abs(max) * 0.1);
+      min -= padValue;
+      max += padValue;
+    } else {
+      const extra = (max - min) * 0.12;
+      min -= extra;
+      max += extra;
+    }
+    min = Math.max(0, min);
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const x = (index) => (points.length === 1 ? pad.left + plotW / 2 : pad.left + (index / (points.length - 1)) * plotW);
+    const y = (price) => pad.top + ((max - price) / (max - min)) * plotH;
+    const gridLines = [0, 0.5, 1].map((frac) => {
+      const value = min + (max - min) * frac;
+      const yPos = y(value);
+      return `<line x1="${pad.left}" y1="${yPos.toFixed(1)}" x2="${width - pad.right}" y2="${yPos.toFixed(1)}" class="chart-grid"/>
+        <text x="${pad.left - 8}" y="${(yPos + 4).toFixed(1)}" text-anchor="end" class="chart-axis">${escapeHtml(formatMoney(value))}</text>`;
+    }).join("");
+    const coords = points.map((point, index) => `${x(index).toFixed(1)},${y(point.price).toFixed(1)}`).join(" ");
+    const line = points.length > 1 ? `<polyline points="${coords}" class="chart-line"/>` : "";
+    const dots = points.map((point, index) => {
+      const tooltip = `${formatTimestamp(point.at)}: ${formatMoney(point.price)} (${point.source})`;
+      return `<circle cx="${x(index).toFixed(1)}" cy="${y(point.price).toFixed(1)}" r="${points.length > 40 ? 3 : 4.5}" class="chart-dot"><title>${escapeHtml(tooltip)}</title></circle>`;
+    }).join("");
+    const first = points[0];
+    const last = points[points.length - 1];
+    const xLabels = `<text x="${x(0).toFixed(1)}" y="${height - 14}" text-anchor="${points.length === 1 ? "middle" : "start"}" class="chart-axis">${escapeHtml(formatShortDate(first.at))}</text>
+      ${points.length > 1 ? `<text x="${x(points.length - 1).toFixed(1)}" y="${height - 14}" text-anchor="end" class="chart-axis">${escapeHtml(formatShortDate(last.at))}</text>` : ""}`;
+    return `<svg class="price-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Saved price chart for ${escapeHtml(productName)}">
+      ${gridLines}${line}${dots}${xLabels}
+    </svg>`;
+  }
+
+  function renderProductHistory(item) {
+    const title = $("history-title");
+    const subtitle = $("history-subtitle");
+    const content = $("history-content");
+    const meta = item.meta || ["", "", "", "", ""];
+    const name = meta[0] || `TPNC ${item.tpnc}`;
+    title.textContent = name;
+    const metaBits = [`TPNC ${item.tpnc}`];
+    if (meta[1]) metaBits.push(meta[1]);
+    if (meta[2]) metaBits.push(meta[2]);
+    if (meta[4]) metaBits.push(meta[4]);
+    subtitle.textContent = metaBits.join(" · ");
+    const points = item.points || [];
+    if (!points.length) {
+      content.innerHTML = `<p class="history-empty">No saved scans include this product. It may not have appeared in a scan yet.</p>`;
+      return;
+    }
+    const pricePoints = points.filter((point) => point.price !== null && point.price !== undefined);
+    const latest = points[points.length - 1];
+    const latestPricePoint = pricePoints[pricePoints.length - 1] || latest;
+    let lowPoint = pricePoints[0] || null;
+    let highPoint = pricePoints[0] || null;
+    pricePoints.forEach((point) => {
+      if (point.price < lowPoint.price) lowPoint = point;
+      if (point.price > highPoint.price) highPoint = point;
+    });
+    const latestPrice = numberOrNull(latest.price) !== null ? latest.price : latestPricePoint.price;
+    const latestStock = latest.stock_status || "Stock unknown";
+    const firstAt = points[0].at;
+    const fullScans = points.filter((point) => point.kind === "store_all").length;
+    const rtcScans = points.filter((point) => point.kind === "rtc_snapshot").length;
+    const sourceText = [fullScans ? `${fullScans} full-store scan(s)` : "", rtcScans ? `${rtcScans} Reduced to Clear snapshot(s)` : ""]
+      .filter(Boolean)
+      .join(" + ");
+    const changes = [];
+    for (let index = 1; index < points.length; index += 1) {
+      const before = points[index - 1];
+      const after = points[index];
+      if (before.price === null || after.price === null) continue;
+      const delta = Math.round((after.price - before.price) * 100) / 100;
+      if (Math.abs(delta) <= 0.004) continue;
+      const pct = before.price > 0 ? (delta / before.price) * 100 : 0;
+      changes.push({ before, after, delta, pct });
+    }
+    const changeHtml = changes.length
+      ? `<ul class="history-change-list">${changes
+          .slice()
+          .reverse()
+          .map((change) => {
+            const up = change.delta > 0;
+            return `<li class="${up ? "is-rise" : "is-drop"}"><span class="history-change__when">${escapeHtml(formatTimestamp(change.after.at))}</span><span class="history-change__what">${formatMoney(change.before.price)} → <strong>${formatMoney(change.after.price)}</strong></span><span class="history-change__delta">${up ? "↑" : "↓"} ${formatMoney(Math.abs(change.delta))} (${up ? "+" : "−"}${Math.abs(change.pct).toFixed(1)}%)</span></li>`;
+          })
+          .join("")}</ul>`
+      : '<p class="history-empty">No price change was recorded between the saved scans for this product.</p>';
+    const scanList = points
+      .slice()
+      .reverse()
+      .slice(0, 30)
+      .map((point) => `<li><span>${escapeHtml(formatTimestamp(point.at))}</span><span>${escapeHtml(point.source)}</span><span>${formatMoney(point.price)}${point.unit_price !== null && point.unit_price !== undefined ? ` · ${formatMoney(point.unit_price)} / ${escapeHtml(meta[3] || meta[2] || "each")}` : ""}</span><span>${escapeHtml(point.stock_status || "Stock unknown")}${point.stock_qty !== null && point.stock_qty !== undefined ? ` (${escapeHtml(point.stock_qty)} online)` : ""}</span></li>`)
+      .join("");
+    content.innerHTML = `
+      <div class="history-summary">
+        <div><span>Current price</span><strong>${formatMoney(latestPrice)}</strong><em>${escapeHtml(latestStock)}</em></div>
+        <div><span>Lowest recorded</span><strong>${lowPoint ? formatMoney(lowPoint.price) : "—"}</strong><em>${lowPoint ? escapeHtml(formatTimestamp(lowPoint.at)) : "No price recorded"}</em></div>
+        <div><span>Highest recorded</span><strong>${highPoint ? formatMoney(highPoint.price) : "—"}</strong><em>${highPoint ? escapeHtml(formatTimestamp(highPoint.at)) : "No price recorded"}</em></div>
+        <div><span>First recorded</span><strong>${escapeHtml(formatTimestamp(firstAt))}</strong><em>${formatNumber(points.length)} saved scan(s) on chart</em></div>
+      </div>
+      <p class="history-honesty">Based on <strong>${formatNumber(points.length)} saved scan(s)</strong> (${escapeHtml(sourceText || "saved scans")}), first recorded <strong>${escapeHtml(formatTimestamp(firstAt))}</strong> and latest <strong>${escapeHtml(formatTimestamp(latest.at))}</strong>. Scans before the first recorded date were not saved, so no earlier prices are shown or invented.</p>
+      ${priceChartSvg(pricePoints, name)}
+      ${pricePoints.length === 1 ? '<p class="history-empty">Only one saved scan with a price so far. More saved scans will extend this chart.</p>' : ""}
+      <div class="history-modal__grid">
+        <div class="history-changes">
+          <h3>Price changes (${formatNumber(changes.length)})</h3>
+          ${changeHtml}
+        </div>
+        <div class="history-scan-list">
+          <h3>Saved scans (${formatNumber(points.length)})</h3>
+          <ul>${scanList}</ul>
+          ${points.length > 30 ? '<p class="history-empty">Showing the latest 30 saved scans. Older scans are still used for the chart and totals.</p>' : ""}
+        </div>
+      </div>`;
+  }
+
+  async function openProductHistory(tpnc) {
+    const modal = $("history-modal");
+    if (!modal) return;
+    const title = $("history-title");
+    const subtitle = $("history-subtitle");
+    const content = $("history-content");
+    modal.hidden = false;
+    document.body.classList.add("modal-open");
+    const panel = modal.querySelector(".history-modal__panel");
+    if (panel) panel.focus();
+    title.textContent = "Loading price history…";
+    subtitle.textContent = `TPNC ${tpnc}`;
+    content.innerHTML = '<p class="history-empty">Loading saved scans…</p>';
+    try {
+      const loaded = await loadHistoryMonths();
+      if (!loaded) throw new Error("No saved price history is in the manifest yet.");
+      renderProductHistory(reconstructHistory(tpnc));
+    } catch (error) {
+      title.textContent = `TPNC ${tpnc}`;
+      subtitle.textContent = "Saved price history unavailable";
+      content.innerHTML = `<p class="history-empty">Could not load saved price history. ${escapeHtml(error.message || "Check the monthly history files.")}</p>`;
+    }
+  }
+
+  function closeHistoryModal() {
+    const modal = $("history-modal");
+    if (!modal) return;
+    modal.hidden = true;
+    document.body.classList.remove("modal-open");
+  }
+
   async function loadSnapshot(index) {
     const meta = state.snapshots[index];
     if (!meta) return;
@@ -1112,7 +1590,32 @@
       $("watch-error").hidden = true;
     });
 
+    $("history-search").addEventListener("input", () => {
+      window.clearTimeout(state.historyQueryTimer);
+      state.historyQueryTimer = window.setTimeout(() => {
+        renderHistoryResults();
+        const query = $("history-search").value.trim();
+        if (query.length >= 2 && manifestHistory() && manifestHistory().latest_full_scan && !state.allProducts) {
+          ensureAllProducts()
+            .then(() => renderHistoryResults())
+            .catch((error) => {
+              const note = $("history-search-note");
+              if (note) note.textContent = `Could not load the full-store catalog. ${error.message || ""}`;
+            });
+        }
+      }, 120);
+    });
+
     document.addEventListener("click", (event) => {
+      if (event.target.closest("[data-history-close]")) {
+        closeHistoryModal();
+        return;
+      }
+      const historyButton = event.target.closest("[data-history-tpnc]");
+      if (historyButton) {
+        openProductHistory(historyButton.dataset.historyTpnc);
+        return;
+      }
       const quickAdd = event.target.closest("[data-quick-add]");
       if (quickAdd) {
         const id = quickAdd.dataset.quickAdd;
@@ -1131,6 +1634,14 @@
     });
 
     document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        const modal = $("history-modal");
+        if (modal && !modal.hidden) {
+          event.preventDefault();
+          closeHistoryModal();
+        }
+        return;
+      }
       if (event.key !== "Enter") return;
       const input = event.target.closest("[data-instore-input]");
       if (!input) return;
@@ -1155,17 +1666,27 @@
     }
     const storeKey = manifest.default_store || Object.keys(manifest.stores)[0];
     const store = manifest.stores[storeKey];
-    if (!store || !Array.isArray(store.snapshots) || !store.snapshots.length) {
-      showFatal("No saved snapshots found. Run python3 tesco_clearance.py scan, then python3 scripts/build_site_data.py.");
+    const hasSnapshots = Boolean(store && Array.isArray(store.snapshots) && store.snapshots.length);
+    const hasHistory = Boolean(store && store.history && store.history.scan_count);
+    if (!store || (!hasSnapshots && !hasHistory)) {
+      showFatal("No saved scans found. Run python3 tesco_clearance.py scan, then python3 scripts/build_site_data.py.");
       return;
     }
 
     state.store = store;
-    state.snapshots = store.snapshots;
+    state.snapshots = Array.isArray(store.snapshots) ? store.snapshots : [];
     state.watchlist = loadWatchlist();
     populateSnapshotSelect();
     bindEvents();
-    loadSnapshot(state.snapshots.length - 1);
+    renderHistorySection();
+    if (state.snapshots.length) {
+      loadSnapshot(state.snapshots.length - 1);
+    } else {
+      $("snapshot-time").textContent = "No Reduced to Clear snapshot yet";
+      $("product-table").hidden = true;
+      $("empty-state").hidden = false;
+      $("empty-state").textContent = "No Reduced to Clear snapshot has been saved yet. Store price history is still available above.";
+    }
   }
 
   if (document.readyState === "loading") {
