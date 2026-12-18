@@ -2,20 +2,22 @@
 
 Read-only tool that finds Tesco UK products labelled **Reduced to Clear** for one store. It uses the public JSON gateway that tesco.com's own pages call, so it does not scrape HTML or need a login. A static browser page shows the saved snapshots.
 
+**Live page:** <https://dirtymangotini-byte.github.io/tesco-reduced-to-clear/>
+
 ## Browser page
 
 Open [index.html](index.html) in a browser. It reads the compact files in [data/site](data/site) and needs no server, build step or login.
 
 - Choose any saved snapshot from the date selector.
 - See new items, price drops, validity changes and removed items against the previous snapshot.
-- Search, filter by category or stock, and sort by price or newest.
+- Search, filter by category or stock, and sort by price, newest, **biggest % discount** against the was-price, **biggest cash amount off was-price**, or **biggest discount since the last price change** in saved snapshots. Items with no was-price or no recorded price drop go last with a clear note.
 - Star items to keep a watchlist in this browser's local storage. Add a hidden product by product code or Tesco link. A hidden product needs its code in the scan (`--include-tpnc` or the store's `include_tpnc` list) before price and online stock can show.
 - Use the **Add F&F Home Beige Boucle Ottoman Stool With Tray (349677120)** button in the watchlist to star the hidden ottoman in one click. It is not pre-filled, so local storage stays under Mango's control.
 - Record an **in-store count** on any watched item. The count is saved in this browser's local storage and shown beside Tesco's online stock. Online stock is Tesco's hourly snapshot and can be wrong; an online “Out of stock” result is not final. For the ottoman, online says out of stock while Mango saw 3 on the shelf, so the page shows both values and the conflict.
 - Each watchlist card shows the item's price, online stock, in-store count and changes since the previous snapshot (new, price change, stock change, validity change, removed).
-- The latest scan has **1,689** items for New Malden Extra. The count is best-effort, not a full catalogue.
+- The live page shows the latest scan, with **2,375** items for New Malden Extra on 18 December 2026, 21:08 GMT. The count is an all-listings scan count, not a guaranteed full catalogue.
 
-The page shows its limits next to the data: the count is best-effort, online stock is Tesco's hourly snapshot and can be wrong, and hidden or in-store-only items may not appear.
+The page shows its limits next to the data. A new **all-listings** snapshot says **all-listings scan count** and explains that products hidden from every listing (that were never seen before), Marketplace items and in-store-only items are out of reach. Older snapshots keep the **best-effort** label. Online stock is Tesco's hourly snapshot and can be wrong.
 
 To rebuild the page data after a manual scan:
 
@@ -30,19 +32,19 @@ python3 -m http.server 8000
 # open http://localhost:8000/
 ```
 
-On GitHub Pages, open `https://<your-user>.github.io/<repo>/`. See [Publish on GitHub Pages](#publish-on-github-pages).
+The page is published on GitHub Pages at <https://dirtymangotini-byte.github.io/tesco-reduced-to-clear/>. See [Publish on GitHub Pages](#publish-on-github-pages).
 
-## Latest result: New Malden Extra (best-effort)
+## Latest result: New Malden Extra (expanded all-listings scan)
 
-Scan of **18 December 2026, 18:16 GMT** for **New Malden Extra, store 2934**:
+The workflow run on **18 December 2026, 21:08 GMT** scanned **New Malden Extra, store 2934** with the expanded all-listings scanner:
 
-- **1,689** products with a live `Reduced to Clear` promotion
-- Stock at the time of scan: **1,060 in stock, 475 low stock, 25 out of stock, 129 unknown**
-- Categories: **1,661 Clothing & Accessories**, **23 Parties & Seasonal**, **4 Home & Furniture**, **1 unknown category**
-- Snapshot: [products.csv](data/snapshots/new-malden-extra/2026-12-18_181653/products.csv) · [summary.txt](data/snapshots/new-malden-extra/2026-12-18_181653/summary.txt)
-- The earlier **1,635-product** scan is saved at [data/snapshots/new-malden-extra/2026-12-18_181034](data/snapshots/new-malden-extra/2026-12-18_181034).
+- **2,375** products with a live `Reduced to Clear` promotion
+- Stock at the time of scan: **1,494 in stock, 605 low stock, 28 out of stock, 248 unknown**
+- Snapshot: [products.csv](data/snapshots/new-malden-extra/2026-12-18_210853/products.csv) · [summary.txt](data/snapshots/new-malden-extra/2026-12-18_210853/summary.txt)
+- Scope: all 14 non-Marketplace superdepartments in 3 sort orders, the `sale` and `clothing` searches in 3 sort orders, plus a bulk recheck of 2,356 previously known TPNCs (all still Reduced to Clear).
+- The live page shows this snapshot. Each daily run adds a new snapshot and the page compares it with the previous one.
 
-**This count is best-effort, not a guaranteed full catalogue.** See [Limits](#limits).
+**This is an all-listings scan count, not a guarantee of every live clearance product.** Products hidden from every online listing that were never seen before, Marketplace items and in-store-only reductions remain out of reach. See [Limits](#limits).
 
 ### Bluey Placemat check
 
@@ -67,7 +69,7 @@ Needs Python 3.11+ and no extra packages.
 python3 tesco_clearance.py scan
 ```
 
-The default scan takes about 55 seconds, reads 104 pages across 57 seeds (200 items per page) and makes 36 HTTP requests, spaced at least 1.5 seconds apart. It writes:
+The default scan walks every non-Marketplace superdepartment through Tesco's category tree with the server-side offers and `productSource: Ghs` filters (Tesco-sourced products, which excludes MarketplaceOnly rows). It reads each list to the end in **all three sort orders** (`price-ascending`, `price-descending`, `relevance`), splits any list that reports Tesco's 10,000 display cap into child categories, and pages capped leaf shelves until Tesco returns an empty page per sort (200 items per page). It also walks the `sale` and `clothing` searches in all three sort orders and bulk-rechecks up to 3,000 previously known product IDs (Tesco allows at most 10 aliases per bulk operation; the client batches 5 operations per request). It keeps products whose promotion text is `Reduced to Clear` and checks the store's `include_tpnc` list. It writes:
 
 - `data/snapshots/new-malden-extra/<UTC timestamp>/products.csv`
 - `data/snapshots/new-malden-extra/<UTC timestamp>/products.json`
@@ -84,10 +86,13 @@ python3 scripts/build_site_data.py
 Useful options:
 
 ```bash
-python3 tesco_clearance.py scan --quick        # 28 seeds, 40 pages, under a minute; fewer items found
+python3 tesco_clearance.py scan --quick        # legacy fast seed scan; not comprehensive
 python3 tesco_clearance.py scan --refresh      # ignore the disk cache
+python3 tesco_clearance.py scan --batch-size 5 --min-interval 1.2
 python3 tesco_clearance.py scan --include-tpnc 330748785,349677120
 ```
+
+The all-listings scan takes roughly 15-25 minutes with polite batching (5 operations per request, at least 1.2 seconds between requests, 12-second back-off on rate limits). The daily workflow allows up to 60 minutes for the job. `--quick` keeps the old search-seed scan for a short local check; it is labelled best-effort.
 
 `--include-tpnc` checks specific product IDs and adds them when they carry the label. Use it for products that have a direct link but do not appear in search. Repeat the flag or separate IDs with commas. New Malden Extra also has `include_tpnc` in [stores.json](stores.json) (`330748785`, `349677120`), so a plain `scan` checks both hidden items without the flag. The scan merges the store list with any CLI `--include-tpnc` values.
 
@@ -132,7 +137,7 @@ The store number is Tesco's `bID`, for example `https://www.tesco.com/store-loca
 
 [.github/workflows/daily-scan.yml](.github/workflows/daily-scan.yml) runs once a day at **06:17 UTC** and can be started by hand from the Actions tab (Run workflow). It:
 
-1. Runs `python3 tesco_clearance.py scan --refresh --store new-malden-extra --include-tpnc 330748785,349677120`.
+1. Runs `python3 tesco_clearance.py scan --refresh --batch-size 5 --min-interval 1.2 --store new-malden-extra --include-tpnc 330748785,349677120`.
 2. Runs `python3 scripts/build_site_data.py`.
 3. Commits the new dated snapshot, latest copies, `data/site/` page data and `data/runs.jsonl`.
 
@@ -143,7 +148,7 @@ Setup:
 3. Optional: add a repository secret named `TESCO_API_KEY` if the public website key rotates. Without it, the script uses the built-in public key.
 4. In the Actions tab, select **Daily Tesco clearance scan** and click **Run workflow** to test it now.
 
-No local cron job is needed. **Current status:** this workspace has no Git remote, so the workflow cannot push to GitHub on its own yet and has not run. Mango must create or connect a repository under `dirtymangotini-byte`, push this folder to branch `main`, and allow workflow write permissions. After that, the daily workflow can commit new snapshots and page data by itself.
+No local cron job is needed. **Current status:** the repository is at `dirtymangotini-byte/tesco-reduced-to-clear` on branch `main`. Workflow write permissions are enabled. The first manual run succeeded, committed a fresh snapshot and rebuilt the page data, so the daily workflow can now commit new snapshots on its own.
 
 To compare two snapshots from the command line:
 
@@ -161,15 +166,9 @@ PY
 
 ## Publish on GitHub Pages
 
-**Current status:** no remote is configured and nothing has been pushed, so there is no published URL yet. Mango needs to do these steps:
+**Live URL:** <https://dirtymangotini-byte.github.io/tesco-reduced-to-clear/>
 
-1. Create a repository under `dirtymangotini-byte`, add it as `origin`, and push branch `main`.
-2. Make the repository public (or use a GitHub plan that allows Pages on private repositories).
-3. Go to Settings → Pages → Build and deployment → Source: **Deploy from a branch**.
-4. Pick branch `main` and folder `/ (root)`, then Save.
-5. Open `https://dirtymangotini-byte.github.io/<repo>/` (replace `<repo>` with the repository name).
-
-The page loads only relative files (`index.html`, `styles.css`, `app.js`, `data/site/`), so it works at the repository root. The included `.nojekyll` file stops Jekyll from processing the data. Each daily workflow commit updates the published page.
+The repository is public at <https://github.com/dirtymangotini-byte/tesco-reduced-to-clear>. Pages uses branch `main`, folder `/ (root)`, with HTTPS enforced. The included `.nojekyll` file stops Jekyll from processing the data. Each daily workflow commit updates the published page.
 
 If the repository stays private and Pages is unavailable, Mango can open [index.html](index.html) directly from the folder, or run `python3 -m http.server 8000` in the project folder and open `http://localhost:8000/`. The watchlist is stored per browser and per address; it does not follow Mango between devices or addresses. Browsers may block local storage on `file://` pages.
 
@@ -185,20 +184,30 @@ CSV columns: `name`, `price_gbp`, `unit_price_gbp`, `unit_of_measure`, `was_pric
 
 ## What Tesco exposes (probe notes, 18 December 2026)
 
-- **Store selection works on the JSON gateway.** `search(..., storeId: "2934")` and `product(tpnc, storeId: "2934")` return `availability.status` and sometimes `quantity` for that store. A wrong store ID returns `location endpoint received status: 404`. `2934` is New Malden Extra.
+Full probe method and results: [logs/probe-evidence-comprehensive.md](logs/probe-evidence-comprehensive.md).
+
+- **Store selection works on the JSON gateway.** `search(..., storeId: "2934")`, `category(..., storeId: "2934")` and `product(tpnc, storeId: "2934")` return availability for that store. A wrong store ID returns a 404 location error. `2934` is New Malden Extra.
 - **The label is a promotion.** Products carry `promotions[].description = "Reduced to Clear"`, with `startDate`, `endDate`, `price.afterDiscount` and `price.beforeDiscount`. This gives the label, the price, the validity dates and the was-price.
-- **No global clearance filter was found.** Search groups only offer `offers`, `productSource`, category, brand, diet and new. The `promotions` root field is permission-blocked, and `promotion(id)` works only for a known promotion ID. So the tool searches clearance-heavy phrases, walks the result pages, and keeps products whose promotion text is `Reduced to Clear`.
-- **Most clearance lines are clothing.** The `sale` and `clothing` searches are walked to the end in three sort orders (`price-ascending`, `price-descending`, `relevance`). The `sale` search reports 1,077 matches, but each sort order returned a different 1,038-item subset; the union of the three orders is much larger than any one pass. Extra seeds (`bluey`, `snowglobe`, `bauble`, `tree decoration`, `bath mat`, `christmas lights`, `string lights`, `fairy lights`, `outdoor`, `game`) catch scattered non-clothing items.
-- **Pages can hold 200 items.** `search(count: 200)` works, so the scan uses 200-item pages to reduce the number of requests.
-- **Some RTC products are hidden from search.** TPNC 349677120 (ottoman stool) and 330748785 (Bluey Christmas Advent Calendar) have live product pages with the label, but a search for their TPNC returns 0 and they do not appear in related searches. They have `isForSale = false`, status `TemporaryUnavailable`, and sometimes no category path. Search seeds cannot reach them; `--include-tpnc` checks known IDs.
-- **Site HTML was blocked from this environment.** `www.tesco.com/shop`, `/groceries` and `/store-locator` returned 403 “Access Denied” to this sandbox. The JSON gateway `xapi.tesco.com` is reachable.
+- **The store category tree is available.** `taxonomy(storeId: "2934")` returns the full tree: **15 superdepartments, 188 departments, 1,485 aisles and 6,527 shelves**, each with a category ID. The root `categories` and `promotions` fields are permission-blocked; `promotion(id)` only works for a known promotion ID. There is no direct "all Reduced to Clear" promotion listing.
+- **Category listings work with server-side filters.** `category(categoryId, storeId, page, count, sortBy, filterCriteria)` returns full products, and `count: 200` works. The working filter is `filterCriteria: [{name: "offers", values: ["true"]}]` (for example, `search("milk")` falls from 530 to 157 products). Adding `{name: "productSource", values: ["Ghs"]}` keeps Tesco-sourced products and drops MarketplaceOnly rows (the Home & Furniture root falls from a capped 10,000 to 430 offers). The older `appliedFacetArgs` shape had no effect in probes; `offers` only recognises the value `"true"`.
+- **The 10,000 total is a display cap, not a resolution wall.** `info.total` stops at 10,000, but pages beyond 50 still return new products. A capped Marketplace poster shelf still returned new TPNCs at page 180 and returned empty pages after roughly 36,000 rows. The scanner splits a list reporting 10,000 into children when children exist, and pages a capped leaf shelf until Tesco returns an empty page (safety limit 300 pages).
+- **Sort orders return different subsets.** A category or search total is not stable across sort orders. For the Clothing & Accessories root with offers+Ghs (total 1,094), one sort returned 1,084–1,087 RTC rows and the union of the three sorts returned 1,720 RTC rows. The `sale` search (1,039 matches per sort) returned 1,037 RTC rows per sort and 1,482 RTC rows across the three sorts. The scanner therefore walks every list in all three sort orders.
+- **Bulk product lookups work up to 10 aliases.** One GraphQL operation with 10 aliased `product(tpnc, storeId)` fields returns all 10 products; 20 aliases fails with `Max alias count exceeded`. Grouping 10 aliases per operation lets a run recheck previously known TPNCs in bulk.
+- **Some live RTC products disappear from listings.** 825 items in the 18:16 local snapshot were absent from a single category pass at 20:31, yet direct product checks showed examples still live, in stock and Reduced to Clear with the same category path. Different sort orders and the search supplement recovered some of them; the snapshot carry-forward recheck recovers the rest of the previously known IDs.
+- **Structured filtering on `search` is limited.** `facet: "offers:true"`, `facet: "brands:Arla"` and a category ID work alone, but joining filters with `|`, `||`, `,`, `;` or `&` did not combine them reliably. `filterCriteria` is the reliable multi-filter path.
+- **Web HTML and sitemaps were blocked from this sandbox.** `www.tesco.com/robots.txt`, `/sitemap.xml`, `/groceries/sitemap.xml`, `/shop/sitemap.xml`, `/groceries/en-GB/shop` and `/shop/en-GB/browse` returned HTTP 403 Access Denied. No product feed or store-specific sitemap was available to test.
+- **GraphQL introspection is disabled**, so fields were discovered by trial and captured public queries.
+- **Some RTC products are hidden from search and categories.** TPNC 349677120 (ottoman stool) and 330748785 (Bluey Christmas Advent Calendar) have live product pages with the label, but no search or category presence. They have `isForSale = false`, status `TemporaryUnavailable`, and sometimes no category path. They remain reachable only through `--include-tpnc` / `stores.json`.
+- **Marketplace is excluded by policy.** Marketplace stock is not store shelf stock, so the tracker skips the Marketplace superdepartment and any Marketplace rows. The all-listings scan records `excluded_superdepartments: ["Marketplace"]` and still counts those rows separately when it sees them.
 
 ## Limits
 
-- Only products Tesco shows **online for that store**. In-store shelf reductions that never reach the site cannot be seen, and the app can show lines that tesco.com does not.
-- Online stock is Tesco's hourly snapshot and can be wrong, not a guarantee of what is on the shelf now. An online “Out of stock” result is not final. The scan time is saved with every result. In-store counts are typed by Mango and kept only in this browser's local storage; they are not sent to Tesco or GitHub.
-- Coverage is **best-effort**. The live sale list shifts between requests and sort orders. The 1,689 scan added extra seeds and two supplied IDs; even so, 51 items from the 1,635 snapshot were absent and 105 were new. Capped seeds also miss items. The summary states `coverage: partial` and lists every seed, sort order, total matches, pages read and RTC rows seen.
-- **Hidden products cannot be enumerated.** A product with a direct link but no search presence is only found if you supply its TPNC with `--include-tpnc` or `product`.
-- Search totals stop at 10,000 per query on Tesco's side. Uncapped seeds walk up to 50 pages of 200 items; broad seeds stop at lower row caps.
+- Only products Tesco shows **online for that store**. In-store shelf reductions that never reach tesco.com cannot be seen, and the app can show lines that tesco.com does not.
+- Online stock is Tesco's hourly snapshot and can be wrong, not a guarantee of what is on the shelf now. An online "Out of stock" result is not final. The scan time is saved with every result. In-store counts are typed by Mango and kept only in this browser's local storage; they are not sent to Tesco or GitHub.
+- A current scan is an **expanded all-listings scan**, not a guarantee of every live clearance product. Every non-Marketplace superdepartment is walked in all 3 sort orders (or split into children until every list is read to the end), the sale/clothing searches are walked in all 3 sort orders, and up to 3,000 known TPNCs are rechecked. The summary states `coverage: expanded` only when every category list and supplementary search reaches its end with no errors. `coverage_note`, `category_coverage` and `search_supplement_queries` record what was walked, split, capped or excluded.
+- **Marketplace is excluded.** Marketplace listings are not store shelf stock and are left out of the main list; the summary records how many Marketplace RTC rows were seen and skipped.
+- **Hidden/unlisted products cannot be fully enumerated.** A product can stay live with a Reduced to Clear promotion while absent from category listings and search: for example TPNC 349837542 and 349806274 were live and in stock but returned 0 by TPNC search and were missing from their category shelf. The bulk recheck recovers those already in saved snapshots, and `--include-tpnc`/`product` checks known IDs, but a hidden product never seen before cannot be discovered from listings.
+- **Older snapshots are best-effort.** Snapshots made before the all-listings scanner used search seeds and capped pages. Their `coverage` is `partial` and the page labels them best-effort.
+- The live sale list can shift between requests, so a scan is a point-in-time snapshot and the count can change between runs. Products with no offer may move in or out of the offers-filtered lists.
 - The `x-apikey` is Tesco's public website key. It can rotate. If Tesco returns `403 Invalid Client`, set `TESCO_API_KEY` to the current key from the site's network requests.
 - This is unofficial and read-only. Keep the delay polite, do not run it in a tight loop, and check Tesco's terms before regular use.
