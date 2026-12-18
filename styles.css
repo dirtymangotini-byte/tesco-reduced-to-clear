@@ -629,6 +629,12 @@ button {
   color: #5e4300;
 }
 
+.badge--amount {
+  background: #fff0c2;
+  border-color: #e2b83b;
+  color: #5e4300;
+}
+
 .badge--pricechange {
   background: var(--green-soft);
   border-color: #8bcbb8;
