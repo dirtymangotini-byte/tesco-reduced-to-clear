@@ -91,22 +91,3 @@
      "top_categories",
      "included_tpnc_requested",
      "included_tpnc_rtc",
---- a/.github/workflows/daily-scan.yml
-+++ b/.github/workflows/daily-scan.yml
-@@ -15,6 +15,7 @@
- jobs:
-   scan:
-     runs-on: ubuntu-latest
-+    timeout-minutes: 60
-     steps:
-       - name: Check out the repository
-         uses: actions/checkout@v4
-@@ -30,7 +31,7 @@
-           TESCO_STORE: new-malden-extra
-           INCLUDE_TPNC: "330748785,349677120"
-         run: |
--          python3 tesco_clearance.py scan --refresh --store "$TESCO_STORE" --include-tpnc "$INCLUDE_TPNC"
-+          python3 tesco_clearance.py scan --refresh --batch-size 5 --min-interval 1.2 --store "$TESCO_STORE" --include-tpnc "$INCLUDE_TPNC"
-           python3 scripts/build_site_data.py
- 
-       - name: Commit the new snapshot and page data
