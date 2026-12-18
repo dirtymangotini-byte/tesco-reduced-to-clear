@@ -150,6 +150,35 @@
     return `<span class="stock stock--${value}"${title}><span class="stock__dot"></span>${escapeHtml(STOCK_LABELS[value])}</span>`;
   }
 
+  function hasWasPrice(product) {
+    const was = numberOrNull(product.was_price);
+    return was !== null && was > 0;
+  }
+
+  function discountInfo(product) {
+    const price = numberOrNull(product.price);
+    const was = numberOrNull(product.was_price);
+    if (price === null || was === null || was <= 0 || price >= was - 0.004) return null;
+    const amount = was - price;
+    return { amount, percent: (amount / was) * 100 };
+  }
+
+  function lastPriceDrop(product) {
+    const from = numberOrNull(product.last_price_change_from);
+    const to = numberOrNull(product.last_price_change_to);
+    const amount = numberOrNull(product.last_price_change_amount);
+    if (from === null || to === null || amount === null) return null;
+    if (from <= to + 0.004 || amount <= 0.004) return null;
+    return { from, to, amount, at: product.last_price_change_at || "" };
+  }
+
+  function formatDiscountPercent(percent) {
+    if (!Number.isFinite(percent)) return "—";
+    const rounded = Math.round(percent);
+    if (Math.abs(percent - rounded) < 0.05) return `${rounded}%`;
+    return `${percent.toFixed(1)}%`;
+  }
+
   function showError(message) {
     const box = $("page-error");
     if (!box) return;
@@ -383,34 +412,55 @@
 
   function rowBadges(product, isRemoved) {
     const tpnc = TpncString(product.tpnc);
-    if (isRemoved) {
-      return '<span class="badge badge--removed">Removed since previous scan</span>';
-    }
     const badges = [];
-    if (state.changes.newSet.has(tpnc)) {
-      badges.push('<span class="badge badge--new">New since previous scan</span>');
-    }
-    const old = state.prevAvailable ? state.previousMap.get(tpnc) : null;
-    if (old) {
-      const price = numberOrNull(product.price);
-      const oldPrice = numberOrNull(old.price);
-      if (price !== null && oldPrice !== null && price < oldPrice - 0.004) {
-        badges.push(`<span class="badge badge--drop">Price down from ${formatMoney(oldPrice)}</span>`);
-      } else if (price !== null && oldPrice !== null && price > oldPrice + 0.004) {
-        badges.push(`<span class="badge badge--up">Price up from ${formatMoney(oldPrice)}</span>`);
+    if (isRemoved) {
+      badges.push('<span class="badge badge--removed">Removed since previous scan</span>');
+    } else {
+      if (state.changes.newSet.has(tpnc)) {
+        badges.push('<span class="badge badge--new">New since previous scan</span>');
       }
-      const untilChanged = String(product.valid_until || "") !== String(old.valid_until || "");
-      const fromChanged = String(product.valid_from || "") !== String(old.valid_from || "");
-      if (untilChanged || fromChanged) {
-        let text;
-        if (untilChanged) {
-          text = `Valid until changed from ${old.valid_until_uk || ukDate(old.valid_until)}`;
-        } else {
-          text = `Valid from changed from ${ukDate(old.valid_from)}`;
+      const old = state.prevAvailable ? state.previousMap.get(tpnc) : null;
+      if (old) {
+        const price = numberOrNull(product.price);
+        const oldPrice = numberOrNull(old.price);
+        if (price !== null && oldPrice !== null && price < oldPrice - 0.004) {
+          badges.push(`<span class="badge badge--drop">Price down from ${formatMoney(oldPrice)}</span>`);
+        } else if (price !== null && oldPrice !== null && price > oldPrice + 0.004) {
+          badges.push(`<span class="badge badge--up">Price up from ${formatMoney(oldPrice)}</span>`);
         }
-        badges.push(`<span class="badge badge--validity">${escapeHtml(text)}</span>`);
+        const untilChanged = String(product.valid_until || "") !== String(old.valid_until || "");
+        const fromChanged = String(product.valid_from || "") !== String(old.valid_from || "");
+        if (untilChanged || fromChanged) {
+          let text;
+          if (untilChanged) {
+            text = `Valid until changed from ${old.valid_until_uk || ukDate(old.valid_until)}`;
+          } else {
+            text = `Valid from changed from ${ukDate(old.valid_from)}`;
+          }
+          badges.push(`<span class="badge badge--validity">${escapeHtml(text)}</span>`);
+        }
       }
     }
+
+    const discount = discountInfo(product);
+    if (discount) {
+      badges.push(`<span class="badge badge--discount">${escapeHtml(formatDiscountPercent(discount.percent))} off</span>`);
+    } else if (state.sort === "discount-pct") {
+      badges.push(
+        hasWasPrice(product)
+          ? '<span class="badge badge--none">0% off</span>'
+          : '<span class="badge badge--none">No was-price</span>'
+      );
+    }
+
+    const drop = lastPriceDrop(product);
+    if (drop) {
+      const when = drop.at ? ` since ${formatTimestamp(drop.at)}` : "";
+      badges.push(`<span class="badge badge--pricechange">↓ ${formatMoney(drop.amount)} off${escapeHtml(when)}</span>`);
+    } else if (state.sort === "discount-change") {
+      badges.push('<span class="badge badge--none">No recorded price drop</span>');
+    }
+
     return badges.join("");
   }
 
@@ -480,6 +530,30 @@
     const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || ""));
     const copy = items.slice();
     copy.sort((a, b) => {
+      if (state.sort === "discount-pct") {
+        const rank = (product) => (discountInfo(product) ? 0 : hasWasPrice(product) ? 1 : 2);
+        const rankA = rank(a);
+        const rankB = rank(b);
+        if (rankA !== rankB) return rankA - rankB;
+        if (rankA === 0) {
+          const discountA = discountInfo(a);
+          const discountB = discountInfo(b);
+          if (Math.abs(discountB.percent - discountA.percent) > 0.0001) return discountB.percent - discountA.percent;
+          if (Math.abs(discountB.amount - discountA.amount) > 0.004) return discountB.amount - discountA.amount;
+        }
+        return byName(a, b);
+      }
+      if (state.sort === "discount-change") {
+        const dropA = lastPriceDrop(a);
+        const dropB = lastPriceDrop(b);
+        if (dropA && !dropB) return -1;
+        if (!dropA && dropB) return 1;
+        if (dropA && dropB) {
+          if (Math.abs(dropB.amount - dropA.amount) > 0.004) return dropB.amount - dropA.amount;
+          if (dropA.at !== dropB.at) return String(dropB.at).localeCompare(String(dropA.at));
+        }
+        return byName(a, b);
+      }
       if (state.sort === "price-asc" || state.sort === "price-desc") {
         const priceA = numberOrNull(a.price);
         const priceB = numberOrNull(b.price);
@@ -561,6 +635,27 @@
       resultCount.textContent = `${formatNumber(items.length)} ${isRemovedView ? "removed " : ""}items`;
     } else {
       resultCount.textContent = `Showing ${formatNumber(items.length)} of ${formatNumber(totalBase)} ${isRemovedView ? "removed " : ""}items`;
+    }
+
+    const sortNote = $("sort-note");
+    if (sortNote) {
+      let sortText = "";
+      if (state.sort === "discount-pct") {
+        const noWas = items.filter((product) => !hasWasPrice(product)).length;
+        const noSaving = items.filter((product) => hasWasPrice(product) && !discountInfo(product)).length;
+        sortText = `Sorted by biggest % discount against the was-price. ${formatNumber(noWas)} item(s) have no was-price and go last.`;
+        if (noSaving) sortText += ` ${formatNumber(noSaving)} item(s) show 0% off.`;
+      } else if (state.sort === "discount-change") {
+        const withDrop = items.filter((product) => lastPriceDrop(product)).length;
+        const noDrop = items.length - withDrop;
+        if (withDrop) {
+          sortText = `Sorted by biggest price drop since the last recorded price change. ${formatNumber(noDrop)} item(s) have no recorded price drop and go last.`;
+        } else {
+          sortText = `No recorded price drops in the saved snapshots yet. All ${formatNumber(items.length)} item(s) go last.`;
+        }
+      }
+      sortNote.textContent = sortText;
+      sortNote.hidden = !sortText;
     }
 
     const table = $("product-table");
