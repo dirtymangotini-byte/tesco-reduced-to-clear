@@ -1,0 +1,97 @@
+--- a/tesco_clearance.py
++++ b/tesco_clearance.py
+@@ -863,17 +1163,48 @@
+         f"{summary['in_stock']} in stock, {summary['low_stock']} low stock, "
+         f"{summary['out_of_stock']} out of stock, {summary['stock_unknown']} unknown",
+         f"Marketplace Reduced to Clear rows skipped: {summary['marketplace_rtc_skipped']}",
+-        f"Search: {summary['pages_scanned']} pages across {summary['search_seeds']} seeds; "
+-        f"{summary['result_nodes_inspected']} result rows inspected; "
+-        f"{summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
+     ]
+-    if summary["coverage"] == "complete":
+-        lines.append(f"Coverage: all {summary['search_seeds']} seeds walked to the end.")
++    if summary.get("scan_method") == "category":
++        excluded = ", ".join(summary.get("excluded_superdepartments") or []) or "none"
++        lines.extend(
++            [
++                f"Category scan: {summary['category_pages_scanned']} pages; "
++                f"{summary['category_rows_inspected']} category rows inspected; "
++                f"search supplement: {summary.get('search_supplement_pages_scanned', 0)} pages; "
++                f"total {summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
++                f"Categories: {summary['taxonomy_roots_walked']} of {summary['taxonomy_roots_total']} "
++                f"superdepartments walked in 3 sort orders; {summary['categories_walked']} category lists read "
++                f"to the end, {summary['categories_split']} capped lists split into children, "
++                f"{summary['categories_capped']} capped leaf shelves, {summary['categories_errors']} errors; "
++                f"excluded: {excluded}",
++                f"Rechecked previous product IDs: {summary.get('carried_forward_checked', 0)} checked, "
++                f"{summary.get('carried_forward_rtc', 0)} still Reduced to Clear",
++            ]
++        )
++        if summary["coverage"] == "expanded":
++            lines.append(
++                "Coverage: expanded all-listings scan (all non-Marketplace categories in 3 sort orders, "
++                "sale/clothing searches in 3 sort orders, previous IDs rechecked)."
++            )
++        else:
++            lines.append("Coverage: partial (some lists or searches were not read to the end).")
++        if summary.get("coverage_note"):
++            lines.append(f"Coverage note: {summary['coverage_note']}")
+     else:
+-        lines.append(
+-            f"Coverage: best-effort ({summary['seeds_complete']} seeds walked to the end, "
+-            f"{summary['seeds_capped']} stopped at page caps)."
++        lines.extend(
++            [
++                f"Search: {summary['pages_scanned']} pages across {summary['search_seeds']} seeds; "
++                f"{summary['result_nodes_inspected']} result rows inspected; "
++                f"{summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
++            ]
+         )
++        if summary["coverage"] == "complete":
++            lines.append(f"Coverage: all {summary['search_seeds']} seeds walked to the end.")
++        else:
++            lines.append(
++                f"Coverage: best-effort ({summary['seeds_complete']} seeds walked to the end, "
++                f"{summary['seeds_capped']} stopped at page caps)."
++            )
+     if summary.get("included_tpnc_requested"):
+         lines.append(
+             f"Supplied product IDs checked: {summary['included_tpnc_requested']} requested, "
+@@ -883,7 +1214,7 @@
+         lines.append("Top categories:")
+         for name, count in summary["top_categories"].items():
+             lines.append(f"  {count:4d}  {name}")
+-    if summary["coverage"] != "complete":
++    if summary.get("scan_method") != "category" and summary["coverage"] != "complete":
+         lines.append("Note: capped seeds mean this is a best-effort list, not a guaranteed full catalogue.")
+     lines.append(f"CSV:  {paths['csv']}")
+     lines.append(f"JSON: {paths['json']}")
+@@ -969,7 +1300,6 @@
+ 
+ def cmd_scan(args: argparse.Namespace, client: XapiClient, store: dict[str, str]) -> int:
+     deep = not args.quick
+-    tasks = build_tasks(deep=deep)
+     include_tpnc: list[str] = []
+     for tpnc in store.get("include_tpnc") or []:
+         tpnc = str(tpnc)
+@@ -983,7 +1313,10 @@
+                 raise ConfigError(f"--include-tpnc needs numeric product IDs (TPNC), got: {tpnc}")
+             if tpnc not in include_tpnc:
+                 include_tpnc.append(tpnc)
+-    result = run_scan(client, store, tasks, deep=deep, include_tpnc=include_tpnc)
++    if args.quick:
++        result = run_scan(client, store, build_tasks(deep=False), deep=False, include_tpnc=include_tpnc)
++    else:
++        result = run_category_scan_store(client, store, include_tpnc=include_tpnc)
+     started = datetime.strptime(result["summary"]["scanned_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+     paths = save_scan(result, store, started, ROOT / "data" / "snapshots")
+     print(summary_text(result["summary"], paths))
+@@ -1140,7 +1473,7 @@
+     add_common_options(scan, suppress=True)
+     scan.add_argument("--store", help="Store key from stores.json or numeric Tesco store ID (bID)")
+     scan.add_argument("--store-name", help="Display name for a numeric store")
+-    scan.add_argument("--quick", action="store_true", help="Faster scan with shorter page caps and fewer seed words")
++    scan.add_argument("--quick", action="store_true", help="Legacy fast seed scan (not comprehensive)")
+     scan.add_argument(
+         "--include-tpnc",
+         action="append",
