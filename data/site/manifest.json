@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-18T19:23:24Z",
+  "generated_at": "2026-12-18T21:05:41Z",
   "default_store": "new-malden-extra",
   "stores": {
     "new-malden-extra": {
@@ -37,6 +37,21 @@
           "script": "data/site/snapshots/new-malden-extra/2026-12-18_192231.js",
           "json": "data/site/snapshots/new-malden-extra/2026-12-18_192231.json",
           "source": "data/snapshots/new-malden-extra/2026-12-18_192231/products.json"
+        },
+        {
+          "id": "2026-12-18_210040",
+          "key": "new-malden-extra/2026-12-18_210040",
+          "scanned_at": "2026-12-18T21:00:40Z",
+          "scanned_at_uk": "18/12/2026 21:00 GMT",
+          "total_rtc_products": 2358,
+          "in_stock": 1482,
+          "low_stock": 607,
+          "out_of_stock": 28,
+          "stock_unknown": 241,
+          "coverage": "expanded",
+          "script": "data/site/snapshots/new-malden-extra/2026-12-18_210040.js",
+          "json": "data/site/snapshots/new-malden-extra/2026-12-18_210040.json",
+          "source": "data/snapshots/new-malden-extra/2026-12-18_210040/products.json"
         }
       ]
     }

@@ -1,17 +1,20 @@
 Tesco Reduced to Clear - New Malden Extra (store 2934)
-Scanned: 18/12/2026 19:22 GMT (2026-12-18T19:22:31Z)
-Products found: 1631
-Stock: 1006 in stock, 461 low stock, 25 out of stock, 139 unknown
+Scanned: 18/12/2026 21:00 GMT (2026-12-18T21:00:40Z)
+Products found: 2358
+Stock: 1482 in stock, 607 low stock, 28 out of stock, 241 unknown
 Marketplace Reduced to Clear rows skipped: 0
-Search: 104 pages across 57 seeds; 11698 result rows inspected; 36 HTTP requests, 0 cache hits
-Coverage: best-effort (19 seeds walked to the end, 38 stopped at page caps).
+Category scan: 264 pages; 47585 category rows inspected; search supplement: 24 pages; total 116 HTTP requests, 0 cache hits
+Categories: 14 of 15 superdepartments walked in 3 sort orders; 14 category lists read to the end, 0 capped lists split into children, 0 capped leaf shelves, 0 errors; excluded: Marketplace
+Rechecked previous product IDs: 1745 checked, 1745 still Reduced to Clear
+Coverage: expanded all-listings scan (all non-Marketplace categories in 3 sort orders, sale/clothing searches in 3 sort orders, previous IDs rechecked).
+Coverage note: Walked all 14 non-Marketplace superdepartments by category in 3 sort orders with the offers and productSource Ghs filters; 14 category lists were read to the end (0 capped lists split into children, 0 capped leaf shelves). Also walked the sale and clothing searches in 3 sort orders and rechecked 1745 previously known product codes (1745 still Reduced to Clear). Excluded superdepartments: Marketplace. Products hidden from every online listing that were never seen before, and in-store-only reductions, cannot be reached.
 Supplied product IDs checked: 2 requested, 2 with Reduced to Clear.
 Top categories:
-  1603  Clothing & Accessories
-    23  Parties & Seasonal
-     4  Home & Furniture
+  2317  Clothing & Accessories
+    24  Parties & Seasonal
+    14  Home & Furniture
+     2  Christmas
      1  (unknown)
-Note: capped seeds mean this is a best-effort list, not a guaranteed full catalogue.
-CSV:  data/snapshots/new-malden-extra/2026-12-18_192231/products.csv
-JSON: data/snapshots/new-malden-extra/2026-12-18_192231/products.json
-Summary JSON: data/snapshots/new-malden-extra/2026-12-18_192231/summary.json
+CSV:  data/snapshots/new-malden-extra/2026-12-18_210040/products.csv
+JSON: data/snapshots/new-malden-extra/2026-12-18_210040/products.json
+Summary JSON: data/snapshots/new-malden-extra/2026-12-18_210040/summary.json
