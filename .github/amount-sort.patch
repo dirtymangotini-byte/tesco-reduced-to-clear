@@ -1,0 +1,61 @@
+--- a/app.js
++++ b/app.js
+@@ -445,10 +445,11 @@
+     const discount = discountInfo(product);
+     if (discount) {
+       badges.push(`<span class="badge badge--discount">${escapeHtml(formatDiscountPercent(discount.percent))} off</span>`);
+-    } else if (state.sort === "discount-pct") {
++      badges.push(`<span class="badge badge--amount">${escapeHtml(formatMoney(discount.amount))} off</span>`);
++    } else if (state.sort === "discount-pct" || state.sort === "discount-amount") {
+       badges.push(
+         hasWasPrice(product)
+-          ? '<span class="badge badge--none">0% off</span>'
++          ? `<span class="badge badge--none">${state.sort === "discount-amount" ? "£0 off" : "0% off"}</span>`
+           : '<span class="badge badge--none">No was-price</span>'
+       );
+     }
+@@ -530,7 +531,7 @@
+     const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || ""));
+     const copy = items.slice();
+     copy.sort((a, b) => {
+-      if (state.sort === "discount-pct") {
++      if (state.sort === "discount-pct" || state.sort === "discount-amount") {
+         const rank = (product) => (discountInfo(product) ? 0 : hasWasPrice(product) ? 1 : 2);
+         const rankA = rank(a);
+         const rankB = rank(b);
+@@ -538,8 +539,13 @@
+         if (rankA === 0) {
+           const discountA = discountInfo(a);
+           const discountB = discountInfo(b);
+-          if (Math.abs(discountB.percent - discountA.percent) > 0.0001) return discountB.percent - discountA.percent;
+-          if (Math.abs(discountB.amount - discountA.amount) > 0.004) return discountB.amount - discountA.amount;
++          if (state.sort === "discount-amount") {
++            if (Math.abs(discountB.amount - discountA.amount) > 0.004) return discountB.amount - discountA.amount;
++            if (Math.abs(discountB.percent - discountA.percent) > 0.0001) return discountB.percent - discountA.percent;
++          } else {
++            if (Math.abs(discountB.percent - discountA.percent) > 0.0001) return discountB.percent - discountA.percent;
++            if (Math.abs(discountB.amount - discountA.amount) > 0.004) return discountB.amount - discountA.amount;
++          }
+         }
+         return byName(a, b);
+       }
+@@ -640,11 +646,16 @@
+     const sortNote = $("sort-note");
+     if (sortNote) {
+       let sortText = "";
+-      if (state.sort === "discount-pct") {
++      if (state.sort === "discount-pct" || state.sort === "discount-amount") {
+         const noWas = items.filter((product) => !hasWasPrice(product)).length;
+         const noSaving = items.filter((product) => hasWasPrice(product) && !discountInfo(product)).length;
+-        sortText = `Sorted by biggest % discount against the was-price. ${formatNumber(noWas)} item(s) have no was-price and go last.`;
+-        if (noSaving) sortText += ` ${formatNumber(noSaving)} item(s) show 0% off.`;
++        if (state.sort === "discount-amount") {
++          sortText = `Sorted by biggest cash amount off the was-price. ${formatNumber(noWas)} item(s) have no was-price and go last.`;
++          if (noSaving) sortText += ` ${formatNumber(noSaving)} item(s) save £0.`;
++        } else {
++          sortText = `Sorted by biggest % discount against the was-price. ${formatNumber(noWas)} item(s) have no was-price and go last.`;
++          if (noSaving) sortText += ` ${formatNumber(noSaving)} item(s) show 0% off.`;
++        }
+       } else if (state.sort === "discount-change") {
+         const withDrop = items.filter((product) => lastPriceDrop(product)).length;
+         const noDrop = items.length - withDrop;
