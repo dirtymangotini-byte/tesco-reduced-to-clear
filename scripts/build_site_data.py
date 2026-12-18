@@ -79,6 +79,33 @@ def compact_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def number_or_none(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def annotate_price_changes(entries: list[dict[str, Any]]) -> None:
+    """Add the last recorded price change to each product in each snapshot."""
+    entries.sort(key=lambda entry: (entry["compact"].get("scanned_at") or "", entry["snapshot_id"]))
+    last_price: dict[str, float] = {}
+    for entry in entries:
+        compact = entry["compact"]
+        scanned_at = compact.get("scanned_at") or ""
+        for product in compact.get("products") or []:
+            tpnc = str(product.get("tpnc") or "")
+            price = number_or_none(product.get("price"))
+            if not tpnc or price is None:
+                continue
+            previous = last_price.get(tpnc)
+            if previous is not None and abs(price - previous) > 0.004:
+                product["last_price_change_from"] = previous
+                product["last_price_change_to"] = price
+                product["last_price_change_amount"] = round(previous - price, 2)
+                product["last_price_change_at"] = scanned_at
+            last_price[tpnc] = price
+
+
 def main() -> int:
     store_config: dict[str, Any] = {}
     stores_path = ROOT / "stores.json"
@@ -90,6 +117,7 @@ def main() -> int:
 
     stores: dict[str, dict[str, Any]] = {}
     seen_keys: set[str] = set()
+    entries: list[dict[str, Any]] = []
 
     snapshot_dirs = sorted(SNAPSHOT_ROOT.glob("*/*")) if SNAPSHOT_ROOT.exists() else []
     for snapshot_dir in snapshot_dirs:
@@ -121,6 +149,30 @@ def main() -> int:
                 "snapshots": [],
             }
 
+        entries.append(
+            {
+                "compact": compact,
+                "store_key": store_key,
+                "snapshot_id": snapshot_id,
+                "key": key,
+            }
+        )
+
+    by_store: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_store.setdefault(entry["store_key"], []).append(entry)
+
+    ordered_entries: list[dict[str, Any]] = []
+    for store_key in stores:
+        store_entries = by_store.get(store_key, [])
+        annotate_price_changes(store_entries)
+        ordered_entries.extend(store_entries)
+
+    for entry in ordered_entries:
+        compact = entry["compact"]
+        store_key = entry["store_key"]
+        snapshot_id = entry["snapshot_id"]
+        key = entry["key"]
         out_dir = site_snapshots_root / store_key
         out_dir.mkdir(parents=True, exist_ok=True)
         out_json = out_dir / f"{snapshot_id}.json"
