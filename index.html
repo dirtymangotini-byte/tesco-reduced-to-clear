@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A best-effort Tesco Reduced to Clear tracker for New Malden Extra, with daily snapshots and a browser watchlist.">
+  <meta name="theme-color" content="#00539f">
+  <title>Reduced to Clear · New Malden Extra</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#products">Skip to products</a>
+  <div class="page">
+    <header class="masthead">
+      <div class="masthead__bar">
+        <div class="brand">
+          <span class="brand__mark" aria-hidden="true">RTC</span>
+          <div>
+            <p class="brand__kicker">Tesco clearance tracker</p>
+            <h1 id="store-name">New Malden Extra</h1>
+          </div>
+        </div>
+        <div class="snapshot-picker">
+          <label for="snapshot-select">Snapshot</label>
+          <select id="snapshot-select" disabled>
+            <option>Loading snapshots…</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="hero">
+        <div class="hero__ticket" aria-live="polite">
+          <span class="ticket__label">Reduced to Clear · best-effort count</span>
+          <strong id="total-count">—</strong>
+          <span class="ticket__sub" id="snapshot-time">Loading scan data…</span>
+        </div>
+        <div class="hero__copy">
+          <p class="hero__lead">Online clearance lines found at this store in the chosen scan.</p>
+          <dl class="stock-strip" id="stock-strip">
+            <div><dt>In stock</dt><dd id="stat-in-stock">—</dd></div>
+            <div><dt>Low stock</dt><dd id="stat-low-stock">—</dd></div>
+            <div><dt>Out of stock</dt><dd id="stat-out-of-stock">—</dd></div>
+            <div><dt>Stock unknown</dt><dd id="stat-unknown">—</dd></div>
+          </dl>
+          <p class="limit-note">Best-effort count, not a full catalogue. Online stock is Tesco's hourly snapshot and can be wrong. Hidden or in-store-only items may not appear.</p>
+        </div>
+      </div>
+    </header>
+
+    <div id="page-error" class="page-error" role="alert" hidden></div>
+
+    <main>
+      <section class="change-board" aria-labelledby="changes-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="changes-heading">Since the previous scan</h2>
+            <p id="compare-label">Loading comparison…</p>
+          </div>
+        </div>
+        <div class="change-grid" id="change-grid">
+          <button type="button" class="change-card change-card--new" data-view="new" aria-pressed="false" disabled>
+            <span class="change-card__count" id="count-new">0</span>
+            <span class="change-card__label">New items</span>
+            <span class="change-card__hint">Appeared since the earlier snapshot</span>
+          </button>
+          <button type="button" class="change-card change-card--drop" data-view="price-drop" aria-pressed="false" disabled>
+            <span class="change-card__count" id="count-price-drop">0</span>
+            <span class="change-card__label">Price drops</span>
+            <span class="change-card__hint">Lower price than the earlier snapshot</span>
+          </button>
+          <button type="button" class="change-card change-card--validity" data-view="validity" aria-pressed="false" disabled>
+            <span class="change-card__count" id="count-validity">0</span>
+            <span class="change-card__label">Validity changed</span>
+            <span class="change-card__hint">Different start or end date</span>
+          </button>
+          <button type="button" class="change-card change-card--removed" data-view="removed" aria-pressed="false" disabled>
+            <span class="change-card__count" id="count-removed">0</span>
+            <span class="change-card__label">Removed</span>
+            <span class="change-card__hint">In the earlier snapshot, absent now</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="workspace" aria-label="Products and watchlist">
+        <div class="products-pane" id="products">
+          <div class="section-head section-head--list">
+            <div>
+              <h2 id="list-heading">All clearance items</h2>
+              <p id="view-note" hidden></p>
+            </div>
+            <div class="list-tools">
+              <p id="result-count" aria-live="polite"></p>
+              <button type="button" class="ghost-btn" id="reset-view" hidden>Show all items</button>
+            </div>
+          </div>
+
+          <div class="filters" role="search" aria-label="Filter products">
+            <label class="field field--search">
+              <span>Search</span>
+              <input id="search-input" type="search" placeholder="Name, product code, category…" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Category</span>
+              <select id="category-select">
+                <option value="all">All categories</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Stock</span>
+              <select id="stock-select">
+                <option value="all">All stock</option>
+                <option value="IN_STOCK">In stock</option>
+                <option value="LOW_STOCK">Low stock</option>
+                <option value="OUT_OF_STOCK">Out of stock</option>
+                <option value="UNKNOWN">Stock unknown</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Sort</span>
+              <select id="sort-select">
+                <option value="newest">Newest first</option>
+                <option value="price-asc">Price: low to high</option>
+                <option value="price-desc">Price: high to low</option>
+                <option value="name">Name A–Z</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="table-wrap">
+            <table class="product-table" id="product-table">
+              <caption class="visually-hidden">Reduced to Clear products in the selected snapshot</caption>
+              <thead>
+                <tr>
+                  <th scope="col"><span class="visually-hidden">Watch</span></th>
+                  <th scope="col">Item</th>
+                  <th scope="col">Price</th>
+                  <th scope="col">Unit price</th>
+                  <th scope="col">Valid until</th>
+                  <th scope="col">Online stock</th>
+                  <th scope="col">Link</th>
+                </tr>
+              </thead>
+              <tbody id="product-body"></tbody>
+            </table>
+            <div id="empty-state" class="empty-state" hidden></div>
+          </div>
+        </div>
+
+        <aside class="watchlist" id="watchlist" aria-labelledby="watch-heading">
+          <div class="watchlist__head">
+            <div>
+              <h2 id="watch-heading">Watchlist</h2>
+              <p id="watch-sub">Saved in this browser only</p>
+            </div>
+            <span class="watch-count" id="watch-count" aria-label="Watched items">0</span>
+          </div>
+
+          <form id="watch-form" class="watch-form" novalidate>
+            <label for="watch-input">Add by product code or Tesco link</label>
+            <div class="watch-form__row">
+              <input id="watch-input" type="text" inputmode="text" placeholder="Code or link" autocomplete="off">
+              <button type="submit">Watch</button>
+            </div>
+            <p id="watch-error" class="form-error" role="alert" hidden></p>
+          </form>
+
+          <div id="watch-suggest" class="watch-suggest"></div>
+
+          <p class="watch-caveat">Online stock is Tesco's hourly snapshot and can be wrong. An online “Out of stock” result is not final. Record what you see in store below.</p>
+
+          <div id="watch-list" class="watch-list"></div>
+          <p class="visually-hidden" id="watch-status" aria-live="polite"></p>
+
+          <p class="watch-note">Watchlist entries and in-store counts live in local storage on this device. A hidden item needs its product code added to the scan to show price and online stock.</p>
+        </aside>
+      </section>
+
+      <section class="notes" aria-labelledby="limits-heading">
+        <div class="notes__head">
+          <h2 id="limits-heading">What this page can and cannot show</h2>
+          <p id="data-note">Data comes from saved Tesco scan snapshots. Nothing is filled in by hand.</p>
+        </div>
+        <ul class="limits-list">
+          <li><strong>Best-effort count.</strong> The scanner uses search seeds and capped pages. The total is not a guaranteed full catalogue, and it can change between scans.</li>
+          <li><strong>Hourly online stock.</strong> Online stock is Tesco's hourly snapshot and can be wrong. An online “Out of stock” result is not final. Record what you see in the watchlist as an in-store count.</li>
+          <li><strong>Hidden and in-store items.</strong> Products absent from search, and shelf reductions that never reach tesco.com, may not appear. A direct product code can be checked with <code>scan --include-tpnc</code>, then watched here.</li>
+          <li><strong>Your watchlist is local.</strong> Stars are stored in this browser on this device. They are not sent to Tesco or GitHub.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p>Tesco Reduced to Clear tracker · New Malden Extra (store 2934) · unofficial, read-only tool.</p>
+      <p id="footer-generated">Snapshot data loads from <code>data/site/</code>.</p>
+    </footer>
+  </div>
+
+  <noscript>
+    <p class="noscript">This page needs JavaScript to read the snapshot files and run the filters.</p>
+  </noscript>
+
+  <script src="data/site/manifest.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
