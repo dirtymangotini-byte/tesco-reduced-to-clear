@@ -1,0 +1,11 @@
+{
+  "default_store": "new-malden-extra",
+  "stores": {
+    "new-malden-extra": {
+      "name": "New Malden Extra",
+      "store_id": "2934",
+      "address": "300 Beverley Way, New Malden KT3 4PJ",
+      "include_tpnc": ["330748785", "349677120"]
+    }
+  }
+}

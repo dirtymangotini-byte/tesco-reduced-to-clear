@@ -1,0 +1,46 @@
+name: Daily Tesco clearance scan
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-tesco-clearance-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Scan Tesco and rebuild the page data
+        env:
+          TESCO_API_KEY: ${{ secrets.TESCO_API_KEY }}
+          TESCO_STORE: new-malden-extra
+          INCLUDE_TPNC: "330748785,349677120"
+        run: |
+          python3 tesco_clearance.py scan --refresh --store "$TESCO_STORE" --include-tpnc "$INCLUDE_TPNC"
+          python3 scripts/build_site_data.py
+
+      - name: Commit the new snapshot and page data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "Update Tesco clearance snapshot $(date -u +%Y-%m-%d)"
+            git push
+          fi
