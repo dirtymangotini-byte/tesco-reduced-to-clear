@@ -1,0 +1,1197 @@
+#!/usr/bin/env python3
+"""Find Tesco UK products labelled "Reduced to Clear" for one store.
+
+The tool uses the same public JSON gateway that tesco.com's own pages call.
+It is read-only, rate-limited, and caches responses on disk.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import gzip
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent
+ENDPOINT = "https://xapi.tesco.com/"
+# Public website client key. It is sent by tesco.com's own browser code and
+# rotates from time to time. Override it with the TESCO_API_KEY env var.
+DEFAULT_API_KEY = "TvOSZJHlEk0pjniDGQFAc9Q59WGAR4dA"
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+PAGE_SIZE = 200
+SAFETY_ALL_PAGES = 80
+RTC_TEXT = "reduced to clear"
+
+PRODUCT_FIELDS = """
+  tpnc tpnb title brandName defaultImageUrl isForSale status
+  price { actual unitPrice unitOfMeasure }
+  promotions {
+    id promotionType description startDate endDate attributes
+    price { afterDiscount beforeDiscount }
+  }
+  superDepartmentName departmentName aisleName shelfName
+  availability {
+    __typename
+    ... on SelectedStoreProductAvailabilityType { status quantity }
+  }
+""".strip()
+
+SEARCH_QUERY = """
+query Search($query: String!, $page: Int = 1, $count: Int, $facet: ID,
+             $sortBy: String, $storeId: ID, $appliedFacetArgs: [AppliedFacetArgs]) {
+  search(query: $query, page: $page, count: $count, facet: $facet,
+         sortBy: $sortBy, storeId: $storeId, appliedFacetArgs: $appliedFacetArgs) {
+    info { total page count pageSize }
+    results {
+      node {
+        __typename
+        ... on ProductInterface { __FIELDS__ }
+      }
+    }
+  }
+}
+""".strip().replace("__FIELDS__", PRODUCT_FIELDS)
+
+PRODUCT_QUERY = """
+query Product($tpnc: String!, $storeId: ID) {
+  product(tpnc: $tpnc, storeId: $storeId) {
+    __typename
+    ... on ProductInterface { __FIELDS__ }
+  }
+}
+""".strip().replace("__FIELDS__", PRODUCT_FIELDS)
+
+# Search seeds. "sale" and "clothing" carry most clearance lines, so walk all
+# their pages. The other seeds look for scattered clearance outside clothing.
+# max_pages = 0 means "all pages, up to SAFETY_ALL_PAGES".
+BASE_SEEDS: list[tuple[str, int, str | None]] = [
+    ("sale", 0, None),
+    ("clothing", 0, None),
+    ("clear", 2, None),
+    ("reduced to clear", 4, None),
+    ("reduced", 2, None),
+    ("clearance", 2, None),
+    ("outlet", 2, None),
+    ("last chance", 1, None),
+    ("discontinued", 1, None),
+    ("christmas", 4, None),
+    ("halloween", 2, None),
+    ("summer", 2, None),
+    ("winter", 2, None),
+    ("party", 2, None),
+    ("gifts", 2, None),
+]
+
+CLEAR_DEPTS = [
+    "Groceries & Essentials",
+    "Christmas",
+    "Tesco Finest",
+    "Baby & Toddler",
+    "Health & Beauty",
+    "Pets",
+    "Home & Furniture",
+    "Electronics & Gaming",
+    "Toys & Games",
+    "Parties & Seasonal",
+    "Sports & Leisure",
+    "Hobbies & Stationery",
+    "Garden, DIY & Car Care",
+]
+
+# Extra query phrases for scattered non-clothing clearance lines. One page each.
+EXTRA_SEEDS = [
+    "bluey",
+    "snowglobe",
+    "bauble",
+    "tree decoration",
+    "bath mat",
+    "christmas lights",
+    "string lights",
+    "fairy lights",
+    "outdoor",
+    "game",
+]
+
+DEEP_SEEDS = [
+    "home",
+    "kitchen",
+    "toys",
+    "garden",
+    "stationery",
+    "sports",
+    "electronics",
+    "beauty",
+    "baby",
+    "pets",
+    "homeware",
+    "furniture",
+    "decor",
+    "bathroom",
+    "bedding",
+]
+
+CSV_COLUMNS = [
+    "name",
+    "price_gbp",
+    "unit_price_gbp",
+    "unit_of_measure",
+    "was_price_gbp",
+    "valid_from",
+    "valid_until",
+    "valid_until_uk",
+    "stock_status",
+    "stock_quantity",
+    "in_stock",
+    "is_for_sale",
+    "stock_detail_status",
+    "category_path",
+    "product_link",
+    "tpnc",
+    "tpnb",
+    "brand",
+    "promotion_id",
+    "is_marketplace",
+]
+
+STOCK_RANK = {"IN_STOCK": 0, "LOW_STOCK": 1, "UNKNOWN": 2, "OUT_OF_STOCK": 3}
+
+
+class XapiError(RuntimeError):
+    """Tesco's JSON gateway could not complete a request."""
+
+
+class ConfigError(RuntimeError):
+    """Local configuration or input is invalid."""
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_z(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def uk_time(dt: datetime) -> str:
+    return dt.astimezone(ZoneInfo("Europe/London")).strftime("%d/%m/%Y %H:%M %Z")
+
+
+def uk_date(iso_date: str) -> str:
+    """Convert YYYY-MM-DD to DD/MM/YYYY. Return the input when it is not a date."""
+    try:
+        return datetime.strptime(iso_date[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+    except (ValueError, TypeError):
+        return iso_date or ""
+
+
+def money(value: Any) -> str:
+    if value is None:
+        return ""
+    try:
+        return f"{float(value):.2f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def short_error(exc: BaseException) -> str:
+    text = str(exc).replace("\n", " ").strip()
+    return text[:400]
+
+
+def load_stores(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise ConfigError(f"Store file not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"Store file is not valid JSON: {exc}") from exc
+    if not isinstance(data.get("stores"), dict):
+        raise ConfigError("Store file needs a 'stores' object.")
+    return data
+
+
+def resolve_store(stores_data: dict[str, Any], value: str | None, name_override: str | None) -> dict[str, str]:
+    stores = stores_data["stores"]
+    chosen = value or os.environ.get("TESCO_STORE") or stores_data.get("default_store")
+    if not chosen:
+        raise ConfigError("No store given. Pass --store or set TESCO_STORE.")
+
+    if chosen in stores:
+        entry = stores[chosen]
+        store = {
+            "key": chosen,
+            "name": str(entry.get("name") or chosen),
+            "store_id": str(entry.get("store_id") or ""),
+            "address": str(entry.get("address") or ""),
+            "include_tpnc": [str(tpnc) for tpnc in (entry.get("include_tpnc") or []) if str(tpnc).isdigit()],
+        }
+    elif str(chosen).isdigit():
+        store = {
+            "key": f"store-{chosen}",
+            "name": name_override or f"Tesco store {chosen}",
+            "store_id": str(chosen),
+            "address": "",
+            "include_tpnc": [],
+        }
+    else:
+        known = ", ".join(sorted(stores))
+        raise ConfigError(f"Unknown store '{chosen}'. Add it to stores.json or pass a numeric store ID. Known: {known}")
+
+    if not store["store_id"].isdigit():
+        raise ConfigError(f"Store '{store['key']}' has no numeric store_id.")
+    if name_override:
+        store["name"] = name_override
+    return store
+
+
+def cache_key(op: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {
+            "operationName": op.get("operationName"),
+            "variables": op.get("variables"),
+            "query": op.get("query"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class XapiClient:
+    """Small, polite GraphQL client with batching, caching and backoff."""
+
+    def __init__(
+        self,
+        api_key: str,
+        cache_dir: Path,
+        cache_ttl: int = 3600,
+        refresh: bool = False,
+        min_interval: float = 1.5,
+        batch_size: int = 3,
+        timeout: float = 45.0,
+        max_retries: int = 4,
+        backoff_base: float = 12.0,
+    ) -> None:
+        self.api_key = api_key
+        self.cache_dir = cache_dir
+        self.cache_ttl = cache_ttl
+        self.refresh = refresh
+        self.min_interval = max(0.0, min_interval)
+        self.batch_size = max(1, batch_size)
+        self.timeout = timeout
+        self.max_retries = max(1, max_retries)
+        self.backoff_base = backoff_base
+        self.http_requests = 0
+        self.cache_hits = 0
+        self._next_allowed = 0.0
+
+    def _cache_file(self, op: dict[str, Any]) -> Path:
+        return self.cache_dir / f"{cache_key(op)}.json"
+
+    def _read_cache(self, op: dict[str, Any]) -> Any | None:
+        if self.refresh or self.cache_ttl <= 0:
+            return None
+        path = self._cache_file(op)
+        if not path.exists():
+            return None
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if time.time() - float(record.get("cached_at", 0)) > self.cache_ttl:
+            return None
+        return record.get("data")
+
+    def _write_cache(self, op: dict[str, Any], data: Any) -> None:
+        if self.cache_ttl <= 0 or data is None:
+            return
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._cache_file(op).with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps({"cached_at": time.time(), "data": data}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp.replace(self._cache_file(op))
+        except OSError:
+            # A cache failure must not fail the scan.
+            pass
+
+    def _throttle(self) -> None:
+        wait = self._next_allowed - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        self._next_allowed = time.monotonic() + self.min_interval
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "user-agent": USER_AGENT,
+            "accept": "application/json",
+            "accept-encoding": "gzip",
+            "accept-language": "en-GB",
+            "content-type": "application/json",
+            "x-apikey": self.api_key,
+            "region": "UK",
+            "language": "en-GB",
+            "origin": "https://tesco.com",
+            "referer": "https://tesco.com/groceries/",
+            "traceid": f"{uuid.uuid4()}:{uuid.uuid4()}",
+            "trkid": str(uuid.uuid4()),
+        }
+
+    @staticmethod
+    def _decode_body(raw: bytes) -> str:
+        if raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        return raw.decode("utf-8", errors="replace")
+
+    def _post(self, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        last_error = "Tesco API did not answer."
+        for attempt in range(self.max_retries):
+            self._throttle()
+            request = urllib.request.Request(
+                ENDPOINT,
+                data=json.dumps(ops).encode("utf-8"),
+                headers=self._headers(),
+                method="POST",
+            )
+            retry_after: float | None = None
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    raw = response.read()
+                    retry_after_header = response.headers.get("Retry-After")
+                    if retry_after_header and retry_after_header.isdigit():
+                        retry_after = float(retry_after_header)
+                    body = self._decode_body(raw)
+            except urllib.error.HTTPError as exc:
+                body = self._decode_body(exc.read())
+                lowered = body.lower()
+                if "invalid client" in lowered:
+                    raise XapiError(
+                        "Tesco rejected the website API key (403 Invalid Client). "
+                        "The public key may have rotated. Set TESCO_API_KEY to the current key."
+                    ) from exc
+                if exc.code == 429 or "too many requests" in lowered or "rate limit" in lowered:
+                    last_error = f"Tesco rate-limited the request (HTTP {exc.code})."
+                    wait = max(retry_after or 0.0, self.backoff_base * (2 ** attempt))
+                    print(f"  {last_error} Waiting {wait:.0f}s...", file=sys.stderr)
+                    time.sleep(wait)
+                    continue
+                raise XapiError(f"Tesco API returned HTTP {exc.code}: {body[:300]}") from exc
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_error = f"Network error: {short_error(exc)}"
+                if attempt + 1 < self.max_retries:
+                    wait = self.backoff_base * (2 ** attempt)
+                    print(f"  {last_error} Waiting {wait:.0f}s...", file=sys.stderr)
+                    time.sleep(wait)
+                    continue
+                raise XapiError(last_error) from exc
+
+            self.http_requests += 1
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError as exc:
+                raise XapiError(f"Tesco API returned non-JSON: {body[:200]}") from exc
+            if not isinstance(payload, list) or len(payload) != len(ops):
+                raise XapiError("Tesco API returned an unexpected response shape.")
+
+            messages = [
+                str(err.get("message", ""))
+                for entry in payload
+                if isinstance(entry, dict)
+                for err in (entry.get("errors") or [])
+                if isinstance(err, dict)
+            ]
+            if any("too many requests" in msg.lower() or "rate limit" in msg.lower() for msg in messages):
+                last_error = "Tesco rate-limited the request."
+                wait = max(retry_after or 0.0, self.backoff_base * (2 ** attempt))
+                print(f"  {last_error} Waiting {wait:.0f}s...", file=sys.stderr)
+                time.sleep(wait)
+                continue
+            return payload
+
+        raise XapiError(last_error + " Stopped after retries to avoid hammering the site.")
+
+    def execute(self, ops: list[dict[str, Any]]) -> list[Any]:
+        """Run operations, reusing fresh cache entries and batching the rest."""
+        results: list[Any] = [None] * len(ops)
+        pending: list[tuple[int, dict[str, Any]]] = []
+        for index, op in enumerate(ops):
+            cached = self._read_cache(op)
+            if cached is not None:
+                results[index] = cached
+                self.cache_hits += 1
+            else:
+                pending.append((index, op))
+
+        for start in range(0, len(pending), self.batch_size):
+            chunk = pending[start : start + self.batch_size]
+            payload = self._post([op for _, op in chunk])
+            first_error: str | None = None
+            for (index, op), entry in zip(chunk, payload):
+                errors = entry.get("errors") if isinstance(entry, dict) else None
+                if errors:
+                    messages = [
+                        str(err.get("message", "")) if isinstance(err, dict) else str(err)
+                        for err in errors
+                    ]
+                    first_error = first_error or "; ".join(messages)[:600]
+                    continue
+                data = entry.get("data") if isinstance(entry, dict) else None
+                results[index] = data
+                self._write_cache(op, data)
+            if first_error:
+                raise XapiError(f"Tesco API error: {first_error}")
+        return results
+
+
+def search_op(
+    query: str,
+    page: int,
+    store_id: str,
+    facet: str | None = None,
+    offer_only: bool = True,
+    sort_by: str | None = "price-ascending",
+    count: int = PAGE_SIZE,
+) -> dict[str, Any]:
+    variables: dict[str, Any] = {
+        "query": query,
+        "page": page,
+        "count": count,
+        "storeId": store_id,
+    }
+    if facet:
+        variables["facet"] = facet
+    if sort_by:
+        variables["sortBy"] = sort_by
+    if offer_only:
+        variables["appliedFacetArgs"] = [{"id": "offer", "values": ["true"]}]
+    return {
+        "operationName": "Search",
+        "variables": variables,
+        "extensions": {"mfeName": "mfe-plp"},
+        "query": SEARCH_QUERY,
+    }
+
+
+def product_op(tpnc: str, store_id: str) -> dict[str, Any]:
+    return {
+        "operationName": "Product",
+        "variables": {"tpnc": str(tpnc), "storeId": store_id},
+        "extensions": {"mfeName": "mfe-pdp"},
+        "query": PRODUCT_QUERY,
+    }
+
+
+def rtc_promotions(node: dict[str, Any]) -> list[dict[str, Any]]:
+    found = []
+    for promo in node.get("promotions") or []:
+        if not isinstance(promo, dict):
+            continue
+        if RTC_TEXT in str(promo.get("description") or "").lower():
+            found.append(promo)
+    return found
+
+
+def has_rtc(node: dict[str, Any]) -> bool:
+    return bool(rtc_promotions(node))
+
+
+def product_row(node: dict[str, Any], store: dict[str, str]) -> dict[str, Any]:
+    """Turn a ProductInterface node with a Reduced to Clear label into a flat row."""
+    promos = rtc_promotions(node)
+    promo = promos[0]
+    price_obj = node.get("price") or {}
+    promo_price = promo.get("price") or {}
+
+    price = price_obj.get("actual")
+    if price is None:
+        price = promo_price.get("afterDiscount")
+    unit_price = price_obj.get("unitPrice")
+    if unit_price is None:
+        unit_price = price
+    unit_of_measure = price_obj.get("unitOfMeasure") or ""
+
+    start_raw = str(promo.get("startDate") or "")
+    end_raw = str(promo.get("endDate") or "")
+    valid_from = start_raw[:10] if len(start_raw) >= 10 else ""
+    valid_until = end_raw[:10] if len(end_raw) >= 10 else ""
+
+    availability = node.get("availability") or {}
+    stock_status = str(availability.get("status") or "UNKNOWN")
+    stock_quantity = availability.get("quantity")
+    is_marketplace = node.get("__typename") == "MPProduct" or node.get("superDepartmentName") == "Marketplace"
+
+    category_parts = [
+        node.get("superDepartmentName"),
+        node.get("departmentName"),
+        node.get("aisleName"),
+        node.get("shelfName"),
+    ]
+    category_path = " > ".join(str(part) for part in category_parts if part)
+    tpnc = str(node.get("tpnc") or "")
+
+    return {
+        "name": str(node.get("title") or "").strip(),
+        "price": float(price) if isinstance(price, (int, float)) else None,
+        "unit_price": float(unit_price) if isinstance(unit_price, (int, float)) else None,
+        "unit_of_measure": unit_of_measure,
+        "was_price": (
+            float(promo_price["beforeDiscount"])
+            if isinstance(promo_price.get("beforeDiscount"), (int, float))
+            else None
+        ),
+        "valid_from": valid_from,
+        "valid_until": valid_until,
+        "valid_until_uk": uk_date(valid_until),
+        "stock_status": stock_status,
+        "stock_quantity": int(stock_quantity) if isinstance(stock_quantity, (int, float)) else None,
+        "in_stock": stock_status in {"IN_STOCK", "LOW_STOCK"},
+        "stock_label": {
+            "IN_STOCK": "In stock",
+            "LOW_STOCK": "Low stock",
+            "OUT_OF_STOCK": "Out of stock",
+            "UNKNOWN": "Stock unknown",
+        }.get(stock_status, stock_status.replace("_", " ").title()),
+        "is_for_sale": bool(node.get("isForSale")),
+        "stock_detail_status": str(node.get("status") or ""),
+        "category_path": category_path,
+        "product_link": f"https://www.tesco.com/shop/en-GB/products/{tpnc}" if tpnc else "",
+        "tpnc": tpnc,
+        "tpnb": str(node.get("tpnb") or ""),
+        "brand": str(node.get("brandName") or ""),
+        "promotion_id": str(promo.get("id") or ""),
+        "is_marketplace": is_marketplace,
+        "image_url": str(node.get("defaultImageUrl") or ""),
+        "store_key": store["key"],
+        "store_name": store["name"],
+        "store_id": store["store_id"],
+    }
+
+
+@dataclass
+class ScanTask:
+    label: str
+    query: str
+    facet: str | None
+    max_pages: int
+    target_pages: int = 0
+    pages_done: int = 0
+    total: int | None = None
+    complete: bool = False
+    error: str = ""
+    rtc_hits: int = 0
+    sort_by: str = "price-ascending"
+
+
+def build_tasks(deep: bool = False) -> list[ScanTask]:
+    tasks: list[ScanTask] = []
+    for query, pages, facet in BASE_SEEDS:
+        if pages <= 0:
+            limit = 0
+        else:
+            # Caps were tuned for 48-item pages; keep about the same number of rows.
+            items = pages * 48 * (4 if deep else 1)
+            limit = max(1, (items + PAGE_SIZE - 1) // PAGE_SIZE)
+        tasks.append(ScanTask(label=f'"{query}"', query=query, facet=facet, max_pages=limit))
+
+    for dept in CLEAR_DEPTS:
+        limit = 1
+        tasks.append(
+            ScanTask(
+                label=f'"clear" [{dept}]',
+                query="clear",
+                facet=f"superDepartment:{dept}",
+                max_pages=limit,
+            )
+        )
+
+    if deep:
+        # The sale result list changes between page requests, and each sort order returns
+        # a different subset. Walk it in all three orders to recover items the others miss.
+        for query in ("sale", "clothing"):
+            for sort_by, sort_label in (("price-descending", "price descending"), ("relevance", "relevance")):
+                tasks.append(
+                    ScanTask(
+                        label=f'"{query}" ({sort_label})',
+                        query=query,
+                        facet=None,
+                        max_pages=0,
+                        sort_by=sort_by,
+                    )
+                )
+        for query in DEEP_SEEDS:
+            tasks.append(ScanTask(label=f'"{query}"', query=query, facet=None, max_pages=1))
+        for query in EXTRA_SEEDS:
+            tasks.append(ScanTask(label=f'"{query}"', query=query, facet=None, max_pages=1))
+    return tasks
+
+
+def search_info(data: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if not isinstance(data, dict):
+        return {}, []
+    search = data.get("search") or {}
+    info = search.get("info") or {}
+    nodes = []
+    for result in search.get("results") or []:
+        node = result.get("node") if isinstance(result, dict) else None
+        if isinstance(node, dict):
+            nodes.append(node)
+    return info, nodes
+
+
+def run_scan(
+    client: XapiClient,
+    store: dict[str, str],
+    tasks: list[ScanTask],
+    deep: bool = False,
+    include_tpnc: list[str] | None = None,
+) -> dict[str, Any]:
+    include_tpnc = include_tpnc or []
+    started = utc_now()
+    rows: dict[str, dict[str, Any]] = {}
+    marketplace_rows: dict[str, dict[str, Any]] = {}
+    seen_nodes = 0
+    pages_scanned = 0
+    rtc_hits = 0
+
+    def absorb(data: Any, task: ScanTask) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        nonlocal seen_nodes, rtc_hits
+        info, nodes = search_info(data)
+        seen_nodes += len(nodes)
+        for node in nodes:
+            if not has_rtc(node):
+                continue
+            rtc_hits += 1
+            task.rtc_hits += 1
+            row = product_row(node, store)
+            if not row["tpnc"]:
+                continue
+            target = marketplace_rows if row["is_marketplace"] else rows
+            target.setdefault(row["tpnc"], row)
+        return info, nodes
+
+    # Page 1 of every seed, batched.
+    first_ops = [search_op(t.query, 1, store["store_id"], t.facet, sort_by=t.sort_by) for t in tasks]
+    print(f"Scanning {len(tasks)} search seeds for {store['name']} (store {store['store_id']})...", file=sys.stderr)
+    first_results = client.execute(first_ops)
+
+    remaining: list[tuple[ScanTask, int]] = []
+    for task, data in zip(tasks, first_results):
+        info, nodes = absorb(data, task)
+        task.pages_done = 1
+        pages_scanned += 1
+        total = info.get("total")
+        task.total = int(total) if isinstance(total, (int, float)) else None
+        if task.total is None:
+            task.error = "No total returned"
+            task.complete = False
+            continue
+        pages_available = (task.total + PAGE_SIZE - 1) // PAGE_SIZE if task.total > 0 else 1
+        if len(nodes) < PAGE_SIZE and task.total <= PAGE_SIZE:
+            pages_available = 1
+        if task.max_pages > 0:
+            task.target_pages = min(pages_available, task.max_pages)
+            task.complete = pages_available <= task.max_pages
+        else:
+            task.target_pages = min(pages_available, SAFETY_ALL_PAGES)
+            task.complete = pages_available <= SAFETY_ALL_PAGES
+        for page in range(2, task.target_pages + 1):
+            remaining.append((task, page))
+
+    # Remaining pages, batched. Each HTTP request covers several pages.
+    if remaining:
+        print(f"  Page 1 done. Fetching {len(remaining)} more result pages...", file=sys.stderr)
+        ops = [search_op(task.query, page, store["store_id"], task.facet, sort_by=task.sort_by) for task, page in remaining]
+        results = client.execute(ops)
+        for (task, page), data in zip(remaining, results):
+            absorb(data, task)
+            task.pages_done += 1
+            pages_scanned += 1
+
+    included_found = 0
+    if include_tpnc:
+        print(f"  Checking {len(include_tpnc)} supplied product ID(s)...", file=sys.stderr)
+        product_results = client.execute([product_op(tpnc, store["store_id"]) for tpnc in include_tpnc])
+        for data in product_results:
+            seen_nodes += 1
+            node = (data or {}).get("product") if isinstance(data, dict) else None
+            if not isinstance(node, dict) or not has_rtc(node):
+                continue
+            included_found += 1
+            row = product_row(node, store)
+            if not row["tpnc"]:
+                continue
+            target = marketplace_rows if row["is_marketplace"] else rows
+            target.setdefault(row["tpnc"], row)
+
+    final_rows = sorted(
+        rows.values(),
+        key=lambda row: (
+            STOCK_RANK.get(row["stock_status"], 9),
+            row["category_path"].lower(),
+            row["name"].lower(),
+            row["tpnc"],
+        ),
+    )
+    finished = utc_now()
+
+    stock_counts = Counter(row["stock_status"] for row in final_rows)
+    top_counts = Counter(
+        row["category_path"].split(" > ")[0] if row["category_path"] else "(unknown)" for row in final_rows
+    )
+    all_complete = all(task.complete for task in tasks)
+
+    summary: dict[str, Any] = {
+        "store": {"key": store["key"], "name": store["name"], "store_id": store["store_id"], "address": store["address"]},
+        "scanned_at": iso_z(started),
+        "scanned_at_uk": uk_time(started),
+        "finished_at": iso_z(finished),
+        "total_rtc_products": len(final_rows),
+        "in_stock": stock_counts.get("IN_STOCK", 0),
+        "low_stock": stock_counts.get("LOW_STOCK", 0),
+        "out_of_stock": stock_counts.get("OUT_OF_STOCK", 0),
+        "stock_unknown": stock_counts.get("UNKNOWN", 0),
+        "marketplace_rtc_skipped": len(marketplace_rows),
+        "rtc_rows_seen_before_dedupe": rtc_hits,
+        "search_seeds": len(tasks),
+        "seeds_complete": sum(1 for task in tasks if task.complete),
+        "seeds_capped": sum(1 for task in tasks if not task.complete),
+        "pages_scanned": pages_scanned,
+        "result_nodes_inspected": seen_nodes,
+        "included_tpnc_requested": len(include_tpnc),
+        "included_tpnc_rtc": included_found,
+        "included_tpnc": include_tpnc,
+        "http_requests": client.http_requests,
+        "cache_hits": client.cache_hits,
+        "coverage": "complete" if all_complete else "partial",
+        "coverage_note": (
+            "All result pages for every seed were read."
+            if all_complete
+            else "Some seeds stopped at their page cap. See search_coverage in this file."
+        ),
+        "mode": "deep" if deep else "standard",
+        "top_categories": dict(top_counts.most_common()),
+        "search_coverage": [
+            {
+                "seed": task.label,
+                "query": task.query,
+                "facet": task.facet or "",
+                "sort_by": task.sort_by,
+                "total_matches": task.total,
+                "pages_read": task.pages_done,
+                "pages_available": ((task.total + PAGE_SIZE - 1) // PAGE_SIZE if task.total else 0),
+                "rtc_rows_seen": task.rtc_hits,
+                "page_cap": task.max_pages if task.max_pages > 0 else "all",
+                "complete": task.complete,
+                "error": task.error,
+            }
+            for task in tasks
+        ],
+    }
+
+    return {
+        "summary": summary,
+        "products": final_rows,
+        "marketplace_products": sorted(marketplace_rows.values(), key=lambda row: row["name"].lower()),
+    }
+
+
+def csv_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": row["name"],
+        "price_gbp": money(row["price"]),
+        "unit_price_gbp": money(row["unit_price"]),
+        "unit_of_measure": row["unit_of_measure"],
+        "was_price_gbp": money(row["was_price"]),
+        "valid_from": row["valid_from"],
+        "valid_until": row["valid_until"],
+        "valid_until_uk": row["valid_until_uk"],
+        "stock_status": row["stock_status"],
+        "stock_quantity": "" if row["stock_quantity"] is None else row["stock_quantity"],
+        "in_stock": "yes" if row["in_stock"] else "no",
+        "is_for_sale": "yes" if row["is_for_sale"] else "no",
+        "stock_detail_status": row["stock_detail_status"],
+        "category_path": row["category_path"],
+        "product_link": row["product_link"],
+        "tpnc": row["tpnc"],
+        "tpnb": row["tpnb"],
+        "brand": row["brand"],
+        "promotion_id": row["promotion_id"],
+        "is_marketplace": "yes" if row["is_marketplace"] else "no",
+    }
+
+
+def write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(csv_row(row))
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def summary_text(summary: dict[str, Any], paths: dict[str, str]) -> str:
+    store = summary["store"]
+    lines = [
+        f"Tesco Reduced to Clear - {store['name']} (store {store['store_id']})",
+        f"Scanned: {summary['scanned_at_uk']} ({summary['scanned_at']})",
+        f"Products found: {summary['total_rtc_products']}",
+        "Stock: "
+        f"{summary['in_stock']} in stock, {summary['low_stock']} low stock, "
+        f"{summary['out_of_stock']} out of stock, {summary['stock_unknown']} unknown",
+        f"Marketplace Reduced to Clear rows skipped: {summary['marketplace_rtc_skipped']}",
+        f"Search: {summary['pages_scanned']} pages across {summary['search_seeds']} seeds; "
+        f"{summary['result_nodes_inspected']} result rows inspected; "
+        f"{summary['http_requests']} HTTP requests, {summary['cache_hits']} cache hits",
+    ]
+    if summary["coverage"] == "complete":
+        lines.append(f"Coverage: all {summary['search_seeds']} seeds walked to the end.")
+    else:
+        lines.append(
+            f"Coverage: best-effort ({summary['seeds_complete']} seeds walked to the end, "
+            f"{summary['seeds_capped']} stopped at page caps)."
+        )
+    if summary.get("included_tpnc_requested"):
+        lines.append(
+            f"Supplied product IDs checked: {summary['included_tpnc_requested']} requested, "
+            f"{summary['included_tpnc_rtc']} with Reduced to Clear."
+        )
+    if summary["top_categories"]:
+        lines.append("Top categories:")
+        for name, count in summary["top_categories"].items():
+            lines.append(f"  {count:4d}  {name}")
+    if summary["coverage"] != "complete":
+        lines.append("Note: capped seeds mean this is a best-effort list, not a guaranteed full catalogue.")
+    lines.append(f"CSV:  {paths['csv']}")
+    lines.append(f"JSON: {paths['json']}")
+    lines.append(f"Summary JSON: {paths['summary_json']}")
+    return "\n".join(lines)
+
+
+def append_run_log(record: dict[str, Any]) -> None:
+    log_path = ROOT / "data" / "runs.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def save_scan(result: dict[str, Any], store: dict[str, str], started: datetime, snapshot_root: Path) -> dict[str, str]:
+    stamp = started.astimezone(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
+    snapshot_dir = snapshot_root / store["key"] / stamp
+    counter = 2
+    while snapshot_dir.exists():
+        snapshot_dir = snapshot_root / store["key"] / f"{stamp}-{counter}"
+        counter += 1
+
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    latest_dir = ROOT / "data" / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+
+    plain_rows = [{key: value for key, value in row.items() if key != "image_url"} for row in result["products"]]
+    payload = {
+        "store": result["summary"]["store"],
+        "scanned_at": result["summary"]["scanned_at"],
+        "scanned_at_uk": result["summary"]["scanned_at_uk"],
+        "summary": result["summary"],
+        "products": plain_rows,
+        "marketplace_products_skipped": result["marketplace_products"],
+    }
+
+    paths = {
+        "json": snapshot_dir / "products.json",
+        "csv": snapshot_dir / "products.csv",
+        "summary_json": snapshot_dir / "summary.json",
+        "summary_txt": snapshot_dir / "summary.txt",
+    }
+    write_json(paths["json"], payload)
+    write_csv(paths["csv"], result["products"])
+    write_json(paths["summary_json"], result["summary"])
+
+    rel = {key: str(path.relative_to(ROOT)) for key, path in paths.items()}
+    text = summary_text(result["summary"], rel)
+    paths["summary_txt"].write_text(text + "\n", encoding="utf-8")
+
+    # Stable "latest" copies for scripts and quick reading.
+    latest = {
+        "json": latest_dir / f"{store['key']}_products.json",
+        "csv": latest_dir / f"{store['key']}_products.csv",
+        "summary_json": latest_dir / f"{store['key']}_summary.json",
+        "summary_txt": latest_dir / f"{store['key']}_summary.txt",
+    }
+    write_json(latest["json"], payload)
+    write_csv(latest["csv"], result["products"])
+    write_json(latest["summary_json"], result["summary"])
+    latest["summary_txt"].write_text(text + "\n", encoding="utf-8")
+
+    append_run_log(
+        {
+            "scanned_at": result["summary"]["scanned_at"],
+            "store_key": store["key"],
+            "store_name": store["name"],
+            "store_id": store["store_id"],
+            "total_rtc_products": result["summary"]["total_rtc_products"],
+            "in_stock": result["summary"]["in_stock"],
+            "low_stock": result["summary"]["low_stock"],
+            "out_of_stock": result["summary"]["out_of_stock"],
+            "stock_unknown": result["summary"]["stock_unknown"],
+            "coverage": result["summary"]["coverage"],
+            "snapshot_dir": str(snapshot_dir.relative_to(ROOT)),
+        }
+    )
+    rel["latest_csv"] = str(latest["csv"].relative_to(ROOT))
+    rel["latest_json"] = str(latest["json"].relative_to(ROOT))
+    rel["latest_summary_txt"] = str(latest["summary_txt"].relative_to(ROOT))
+    return rel
+
+
+def cmd_scan(args: argparse.Namespace, client: XapiClient, store: dict[str, str]) -> int:
+    deep = not args.quick
+    tasks = build_tasks(deep=deep)
+    include_tpnc: list[str] = []
+    for tpnc in store.get("include_tpnc") or []:
+        tpnc = str(tpnc)
+        if re.fullmatch(r"\d{6,12}", tpnc) and tpnc not in include_tpnc:
+            include_tpnc.append(tpnc)
+    for chunk in args.include_tpnc or []:
+        for tpnc in re.split(r"[\s,]+", chunk.strip()):
+            if not tpnc:
+                continue
+            if not re.fullmatch(r"\d{6,12}", tpnc):
+                raise ConfigError(f"--include-tpnc needs numeric product IDs (TPNC), got: {tpnc}")
+            if tpnc not in include_tpnc:
+                include_tpnc.append(tpnc)
+    result = run_scan(client, store, tasks, deep=deep, include_tpnc=include_tpnc)
+    started = datetime.strptime(result["summary"]["scanned_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    paths = save_scan(result, store, started, ROOT / "data" / "snapshots")
+    print(summary_text(result["summary"], paths))
+    print(f"Latest CSV: {paths['latest_csv']}")
+    return 0
+
+
+def describe_node(node: dict[str, Any], store: dict[str, str]) -> str:
+    rtc = has_rtc(node)
+    stock = (node.get("availability") or {}).get("status") or "UNKNOWN"
+    quantity = (node.get("availability") or {}).get("quantity")
+    price = (node.get("price") or {}).get("actual")
+    unit_price = (node.get("price") or {}).get("unitPrice")
+    unit_name = (node.get("price") or {}).get("unitOfMeasure") or ""
+    tpnc = str(node.get("tpnc") or "")
+    label = "REDUCED TO CLEAR" if rtc else "no Reduced to Clear label"
+    qty = f", qty {quantity}" if quantity is not None else ""
+    lines = [
+        f"- {node.get('title')}",
+        f"  TPNC {tpnc} | {label} | GBP {money(price)} | GBP {money(unit_price)}/{unit_name} | {stock}{qty}",
+        f"  {node.get('superDepartmentName') or ''} > {node.get('departmentName') or ''} > {node.get('aisleName') or ''} > {node.get('shelfName') or ''}",
+        f"  https://www.tesco.com/shop/en-GB/products/{tpnc}",
+    ]
+    for promo in rtc_promotions(node):
+        start = str(promo.get("startDate") or "")[:10]
+        end = str(promo.get("endDate") or "")[:10]
+        lines.append(f"  Label: {promo.get('description')} | valid {uk_date(start)} to {uk_date(end)} | was GBP {money((promo.get('price') or {}).get('beforeDiscount'))}")
+    return "\n".join(lines)
+
+
+def cmd_check(args: argparse.Namespace, client: XapiClient, store: dict[str, str]) -> int:
+    query = args.check.strip()
+    if not query:
+        raise ConfigError("--check needs a search phrase.")
+    words = [w.lower() for w in re.findall(r"[a-z0-9]+", query.lower())]
+    nodes: dict[str, dict[str, Any]] = {}
+    inspected = 0
+    requests_log: list[str] = []
+
+    # Exact phrase, cheapest first. This puts low-priced clearance lines near the top.
+    pages = max(1, args.pages)
+    first_ops = [search_op(query, page, store["store_id"], offer_only=False) for page in range(1, pages + 1)]
+    exact_total: Any = None
+    for data in client.execute(first_ops):
+        info, page_nodes = search_info(data)
+        exact_total = info.get("total")
+        inspected += len(page_nodes)
+        for node in page_nodes:
+            if node.get("tpnc"):
+                nodes[str(node["tpnc"])] = node
+    requests_log.append(f'"{query}" page(s) 1-{pages}: total {exact_total}')
+
+    # For a multi-word phrase, also walk the first word so a product hidden
+    # behind marketplace noise can still be found.
+    if len(words) > 1:
+        broad = words[0]
+        data = client.execute([search_op(broad, 1, store["store_id"], offer_only=False)])[0]
+        info, page_nodes = search_info(data)
+        total = int(info.get("total") or 0)
+        for node in page_nodes:
+            if node.get("tpnc"):
+                nodes[str(node["tpnc"])] = node
+        inspected += len(page_nodes)
+        pages_available = min((total + PAGE_SIZE - 1) // PAGE_SIZE, args.max_broad_pages)
+        if pages_available > 1:
+            more_ops = [search_op(broad, page, store["store_id"], offer_only=False) for page in range(2, pages_available + 1)]
+            for result in client.execute(more_ops):
+                _, more_nodes = search_info(result)
+                inspected += len(more_nodes)
+                for node in more_nodes:
+                    if node.get("tpnc"):
+                        nodes[str(node["tpnc"])] = node
+        requests_log.append(f'"{broad}" page(s) 1-{pages_available}: total {total}')
+
+    def title_of(node: dict[str, Any]) -> str:
+        return str(node.get("title") or "").lower()
+
+    exact_matches = [node for node in nodes.values() if all(word in title_of(node) for word in words)]
+    any_word_matches = [node for node in nodes.values() if any(word in title_of(node) for word in words)]
+
+    print(f"Check for '{query}' at {store['name']} (store {store['store_id']})")
+    print(f"Inspected {len(nodes)} unique online products from {inspected} result rows.")
+    for line in requests_log:
+        print(f"  {line}")
+    if exact_matches:
+        print(f"\nFound {len(exact_matches)} product(s) with all words in the title:")
+        for node in exact_matches[:12]:
+            print(describe_node(node, store))
+    else:
+        print(f"\nNo product title containing all words {words} was found in those online results.")
+        if any_word_matches:
+            print(f"Nearest titles (contain at least one word): {len(any_word_matches)}. First 5:")
+            for node in any_word_matches[:5]:
+                print(f"  - {node.get('title')} | {has_rtc(node) and 'REDUCED TO CLEAR' or 'no RTC label'} | {(node.get('availability') or {}).get('status') or 'UNKNOWN'}")
+        if args.pages == 3 and len(words) > 1:
+            print("Tip: search the exact product ID with --product <TPNC> if the app shows one.")
+    return 0
+
+
+def cmd_product(args: argparse.Namespace, client: XapiClient, store: dict[str, str]) -> int:
+    tpnc = str(args.product).strip()
+    if not re.fullmatch(r"\d{6,12}", tpnc):
+        raise ConfigError("--product needs a numeric Tesco product ID (TPNC).")
+    data = client.execute([product_op(tpnc, store["store_id"])])[0]
+    node = (data or {}).get("product") if isinstance(data, dict) else None
+    if not isinstance(node, dict):
+        print(f"Tesco returned no product for TPNC {tpnc} at store {store['store_id']}.")
+        return 1
+    print(f"Product check at {store['name']} (store {store['store_id']})")
+    print(describe_node(node, store))
+    others = [p for p in (node.get("promotions") or []) if RTC_TEXT not in str(p.get("description") or "").lower()]
+    if others:
+        print("Other promotions:")
+        for promo in others:
+            print(f"  - {promo.get('description')} (until {uk_date(str(promo.get('endDate') or '')[:10])})")
+    return 0
+
+
+def add_common_options(parser: argparse.ArgumentParser, suppress: bool = False) -> None:
+    """Add options that work both before and after the subcommand."""
+    def add(*args: Any, **kwargs: Any) -> None:
+        if suppress:
+            kwargs["default"] = argparse.SUPPRESS
+        parser.add_argument(*args, **kwargs)
+
+    add("--stores-file", default=str(ROOT / "stores.json"), help="Path to stores.json")
+    add("--cache-dir", default=str(ROOT / ".cache" / "tesco"), help="Disk cache directory")
+    add("--cache-ttl", type=int, default=3600, help="Cache lifetime in seconds (0 disables reads)")
+    add("--refresh", action="store_true", help="Ignore cached responses and fetch fresh data")
+    add("--min-interval", type=float, default=1.5, help="Minimum seconds between HTTP requests")
+    add("--batch-size", type=int, default=3, help="GraphQL operations per HTTP request (keep small)")
+    add("--max-retries", type=int, default=4, help="Retries when Tesco rate-limits")
+    add("--timeout", type=float, default=45.0, help="HTTP timeout in seconds")
+    add("--verbose", action="store_true", help="Print cache details")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Find Tesco UK products labelled 'Reduced to Clear' for one store.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  python3 tesco_clearance.py scan\n"
+            "  python3 tesco_clearance.py scan --store 2934 --store-name 'New Malden Extra'\n"
+            "  python3 tesco_clearance.py check 'bluey placemat'\n"
+            "  python3 tesco_clearance.py product 349847075\n"
+        ),
+    )
+    add_common_options(parser)
+
+    subs = parser.add_subparsers(dest="command", required=True)
+
+    scan = subs.add_parser("scan", help="Scan the store and save CSV, JSON and a summary")
+    add_common_options(scan, suppress=True)
+    scan.add_argument("--store", help="Store key from stores.json or numeric Tesco store ID (bID)")
+    scan.add_argument("--store-name", help="Display name for a numeric store")
+    scan.add_argument("--quick", action="store_true", help="Faster scan with shorter page caps and fewer seed words")
+    scan.add_argument(
+        "--include-tpnc",
+        action="append",
+        metavar="TPNC",
+        help="Also check specific product IDs (comma-separated or repeated), e.g. from an app link",
+    )
+    scan.set_defaults(func=cmd_scan)
+
+    check = subs.add_parser("check", help="Check a search phrase for the label, price, validity and stock")
+    add_common_options(check, suppress=True)
+    check.add_argument("check", help="Search phrase, e.g. 'bluey placemat'")
+    check.add_argument("--store", help="Store key or numeric store ID")
+    check.add_argument("--store-name", help="Display name for a numeric store")
+    check.add_argument("--pages", type=int, default=3, help="Exact-phrase pages to read, cheapest first")
+    check.add_argument("--max-broad-pages", type=int, default=20, help="Cap when walking the first word")
+    check.set_defaults(func=cmd_check)
+
+    product = subs.add_parser("product", help="Check one product ID (TPNC) at the store")
+    add_common_options(product, suppress=True)
+    product.add_argument("product", help="Tesco product ID (TPNC), e.g. 349847075")
+    product.add_argument("--store", help="Store key or numeric store ID")
+    product.add_argument("--store-name", help="Display name for a numeric store")
+    product.set_defaults(func=cmd_product)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        stores_data = load_stores(Path(args.stores_file))
+        store = resolve_store(stores_data, args.store, args.store_name)
+        api_key = os.environ.get("TESCO_API_KEY") or DEFAULT_API_KEY
+        client = XapiClient(
+            api_key=api_key,
+            cache_dir=Path(args.cache_dir),
+            cache_ttl=args.cache_ttl,
+            refresh=args.refresh,
+            min_interval=args.min_interval,
+            batch_size=args.batch_size,
+            timeout=args.timeout,
+            max_retries=args.max_retries,
+        )
+        return int(args.func(args, client, store) or 0)
+    except (ConfigError, XapiError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
