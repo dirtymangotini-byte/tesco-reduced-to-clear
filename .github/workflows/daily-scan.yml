@@ -1,20 +1,23 @@
-name: Daily Tesco clearance scan
+name: Daily Tesco Reduced to Clear scan
 
 on:
   schedule:
-    - cron: "17 6 * * *"
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
-  group: daily-tesco-clearance-scan
+  group: pages
   cancel-in-progress: false
 
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -24,23 +27,30 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Scan Tesco and rebuild the page data
+      - name: Scan Tesco New Malden Extra
         env:
-          TESCO_API_KEY: ${{ secrets.TESCO_API_KEY }}
           TESCO_STORE: new-malden-extra
           INCLUDE_TPNC: "330748785,349677120"
         run: |
-          python3 tesco_clearance.py scan --refresh --store "$TESCO_STORE" --include-tpnc "$INCLUDE_TPNC"
+          python3 tesco_clearance.py scan --refresh --batch-size 5 --min-interval 1.2 --store "$TESCO_STORE" --include-tpnc "$INCLUDE_TPNC"
           python3 scripts/build_site_data.py
 
       - name: Commit the new snapshot and page data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data
-          if git diff --cached --quiet; then
-            echo "No data changes to commit."
-          else
-            git commit -m "Update Tesco clearance snapshot $(date -u +%Y-%m-%d)"
-            git push
-          fi
+          git add data app.js index.html styles.css 2>/dev/null || git add data
+          git diff --cached --quiet || git commit -m "Daily Reduced to Clear snapshot $(date -u +%Y-%m-%d)"
+          git push
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
