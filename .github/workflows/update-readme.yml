@@ -1,0 +1,35 @@
+name: Update README latest result
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update README
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('README.md')
+          s = p.read_text()
+          repls = [
+              ('- The live page shows the latest scan, with **2,358** items for New Malden Extra on 18 December 2026, 21:00 GMT.', '- The live page shows the latest scan, with **2,375** items for New Malden Extra on 18 December 2026, 21:08 GMT.'),
+              ('The workflow run on **18 December 2026, 21:00 GMT** scanned', 'The workflow run on **18 December 2026, 21:08 GMT** scanned'),
+              ('- **2,358** products with a live `Reduced to Clear` promotion', '- **2,375** products with a live `Reduced to Clear` promotion'),
+              ('- Stock at the time of scan: **1,482 in stock, 607 low stock, 28 out of stock, 241 unknown**', '- Stock at the time of scan: **1,494 in stock, 605 low stock, 28 out of stock, 248 unknown**'),
+              ('data/snapshots/new-malden-extra/2026-12-18_210040/products.csv', 'data/snapshots/new-malden-extra/2026-12-18_210853/products.csv'),
+              ('data/snapshots/new-malden-extra/2026-12-18_210040/summary.txt', 'data/snapshots/new-malden-extra/2026-12-18_210853/summary.txt'),
+              ('plus a bulk recheck of 1,745 previously known TPNCs (all still Reduced to Clear).', 'plus a bulk recheck of 2,356 previously known TPNCs (all still Reduced to Clear).'),
+          ]
+          for old, new in repls:
+              if old not in s:
+                  raise SystemExit('Missing README text: ' + old[:80])
+              s = s.replace(old, new)
+          p.write_text(s)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "Update README latest result to 2,375 all-listings snapshot"
+          git push origin HEAD:main
