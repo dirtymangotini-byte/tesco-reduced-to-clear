@@ -15,8 +15,6 @@ jobs:
             if [ -f "$f" ]; then git apply "$f" || exit 1; fi
           done
           rm -f patch-a.diff patch-b.diff patch-c.diff patch-ui.diff
-          mkdir -p logs/fixture
-          cp app.js index.html styles.css logs/fixture/
-          git add app.js index.html tesco_clearance.py scripts/build_site_data.py logs/fixture patch-a.diff patch-b.diff patch-c.diff patch-ui.diff
+          git add app.js index.html tesco_clearance.py scripts/build_site_data.py patch-a.diff patch-b.diff patch-c.diff patch-ui.diff
           git commit -m "Add expanded all-listings scanner and honest coverage labels"
           git push origin HEAD:main
