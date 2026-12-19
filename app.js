@@ -47,6 +47,8 @@
     allProducts: null,
     allProductsPromise: null,
     historyQueryTimer: null,
+    mode: "rtc",
+    all: { query: "", category: "all", stock: "all", sort: "name", limit: 100 },
   };
 
   function emptyChanges() {
@@ -1188,6 +1190,19 @@
     return state.allProductsPromise;
   }
 
+  function moverHtml(row) {
+    const drop = row.change < 0;
+    const badge = drop ? `↓ ${formatMoney(Math.abs(row.change))}` : `↑ ${formatMoney(row.change)}`;
+    const pct = `${drop ? "−" : "+"}${Math.abs(Number(row.percent) || 0).toFixed(1)}%`;
+    const size = row.size ? ` · ${escapeHtml(row.size)}` : "";
+    const category = row.category_path ? ` · ${escapeHtml(row.category_path)}` : "";
+    return `<button type="button" class="mover" data-history-tpnc="${escapeHtml(row.tpnc)}" title="Open saved price history">
+      <span class="mover__top"><span class="mover__name">${escapeHtml(row.name || `TPNC ${row.tpnc}`)}</span><span class="mover__badge ${drop ? "is-drop" : "is-rise"}">${badge} · ${pct}</span></span>
+      <span class="mover__meta">TPNC ${escapeHtml(row.tpnc)}${size}${category}</span>
+      <span class="mover__prices">${formatMoney(row.from_price)} → <strong>${formatMoney(row.to_price)}</strong> <span class="mover__when">${escapeHtml(formatShortDate(row.from_at))} → ${escapeHtml(formatShortDate(row.to_at))}</span></span>
+    </button>`;
+  }
+
   function renderMoverList(containerId, rows, direction) {
     const container = $(containerId);
     if (!container) return;
@@ -1199,20 +1214,191 @@
       }</p>`;
       return;
     }
-    container.innerHTML = rows
-      .map((row) => {
-        const drop = row.change < 0;
-        const badge = drop ? `↓ ${formatMoney(Math.abs(row.change))}` : `↑ ${formatMoney(row.change)}`;
-        const pct = `${drop ? "−" : "+"}${Math.abs(Number(row.percent) || 0).toFixed(1)}%`;
-        const size = row.size ? ` · ${escapeHtml(row.size)}` : "";
-        const category = row.category_path ? ` · ${escapeHtml(row.category_path)}` : "";
-        return `<button type="button" class="mover" data-history-tpnc="${escapeHtml(row.tpnc)}" title="Open saved price history">
-          <span class="mover__top"><span class="mover__name">${escapeHtml(row.name || `TPNC ${row.tpnc}`)}</span><span class="mover__badge ${drop ? "is-drop" : "is-rise"}">${badge} · ${pct}</span></span>
-          <span class="mover__meta">TPNC ${escapeHtml(row.tpnc)}${size}${category}</span>
-          <span class="mover__prices">${formatMoney(row.from_price)} → <strong>${formatMoney(row.to_price)}</strong> <span class="mover__when">${escapeHtml(formatShortDate(row.from_at))} → ${escapeHtml(formatShortDate(row.to_at))}</span></span>
-        </button>`;
-      })
-      .join("");
+    container.innerHTML = rows.map(moverHtml).join("");
+  }
+
+  const MOVER_LIMIT = 20;
+
+  function renderDropsView() {
+    const list = $("drops-list");
+    if (!list) return;
+    const history = manifestHistory();
+    const rows = history && Array.isArray(history.top_drops) ? history.top_drops : [];
+    const meta = $("drops-meta");
+    if (meta) {
+      meta.textContent = history && history.scan_count
+        ? `${formatNumber(history.scan_count)} saved scan(s) · latest saved scan ${formatTimestamp(history.latest_recorded_at)}`
+        : "No saved scans yet";
+    }
+    const note = $("drops-note");
+    if (note) {
+      let text = "Only products whose price fell between the latest saved scan and the saved scan before it. Biggest drop first.";
+      if (rows.length >= MOVER_LIMIT) text += ` The ${MOVER_LIMIT} biggest drops are listed.`;
+      note.textContent = text;
+    }
+    if (!rows.length) {
+      list.innerHTML =
+        '<p class="history-empty drops-empty"><strong>No price drops have been recorded yet.</strong> A drop needs two saved scans with different prices for the same product. The next saved scans can add the first drop.</p>';
+      return;
+    }
+    list.innerHTML = rows.map(moverHtml).join("");
+  }
+
+  function allCategory(row) {
+    const path = String(row.category_path || "").trim();
+    if (!path) return "No category";
+    return path.split(">")[0].trim() || "No category";
+  }
+
+  function populateAllCategories() {
+    const select = $("all-category");
+    if (!select || !state.allProducts) return;
+    const counts = new Map();
+    state.allProducts.forEach((row) => {
+      const name = allCategory(row);
+      counts.set(name, (counts.get(name) || 0) + 1);
+    });
+    const names = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
+    select.replaceChildren();
+    select.add(new Option(`All categories (${formatNumber(state.allProducts.length)})`, "all"));
+    names.forEach((name) => select.add(new Option(`${name} (${formatNumber(counts.get(name))})`, name)));
+    if (names.includes(state.all.category)) {
+      select.value = state.all.category;
+    } else {
+      state.all.category = "all";
+      select.value = "all";
+    }
+  }
+
+  function allProductRowHtml(row) {
+    const unit =
+      row.unit_price !== null && row.unit_price !== undefined
+        ? `${formatMoney(row.unit_price)} / ${escapeHtml(row.unit_of_measure || "each")}`
+        : "—";
+    return `<button type="button" class="history-result" data-history-tpnc="${escapeHtml(row.tpnc)}">
+      <span class="history-result__main"><strong>${escapeHtml(row.name)}</strong><span>TPNC ${escapeHtml(row.tpnc)}${row.size ? ` · ${escapeHtml(row.size)}` : ""}${row.brand ? ` · ${escapeHtml(row.brand)}` : ""}</span></span>
+      <span class="history-result__meta">${escapeHtml(row.category_path || "No category")}<span>${stockChip(row.stock_status, row.stock_quantity)}</span></span>
+      <span class="history-result__price"><strong>${formatMoney(row.price)}</strong><span>${unit}</span></span>
+    </button>`;
+  }
+
+  function renderAllProducts() {
+    const status = $("all-status");
+    const results = $("all-results");
+    const more = $("all-more");
+    if (!status || !results) return;
+    const history = manifestHistory();
+    if (!history || !history.latest_full_scan) {
+      results.innerHTML = "";
+      if (more) more.hidden = true;
+      status.textContent = "No full-store scan has been saved yet. The next daily scan will add every product it reaches.";
+      return;
+    }
+    if (!state.allProducts) {
+      status.textContent = "Loading the latest full-store scan…";
+      results.innerHTML = "";
+      if (more) more.hidden = true;
+      ensureAllProducts()
+        .then(() => {
+          populateAllCategories();
+          renderAllProducts();
+        })
+        .catch((error) => {
+          status.textContent = `Could not load the full-store catalog. ${error.message || ""}`;
+        });
+      return;
+    }
+
+    const meta = $("all-meta");
+    if (meta) {
+      const full = history.latest_full_scan;
+      meta.textContent = `Latest full-store scan ${formatTimestamp(full.at)} · ${formatNumber(state.allProducts.length)} products saved`;
+    }
+
+    const tokens = state.all.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const filtered = state.allProducts.filter((row) => {
+      if (state.all.category !== "all" && allCategory(row) !== state.all.category) return false;
+      if (state.all.stock !== "all" && normalizeStock(row.stock_status) !== state.all.stock) return false;
+      if (tokens.length) {
+        const haystack = [row.name, row.tpnc, row.brand, row.category_path, row.size, row.unit_of_measure]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!tokens.every((token) => haystack.includes(token))) return false;
+      }
+      return true;
+    });
+
+    const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || "")) || String(a.tpnc).localeCompare(String(b.tpnc));
+    const rows = filtered.slice();
+    rows.sort((a, b) => {
+      if (state.all.sort === "price-asc" || state.all.sort === "price-desc") {
+        const priceA = numberOrNull(a.price);
+        const priceB = numberOrNull(b.price);
+        if (priceA === null && priceB === null) return byName(a, b);
+        if (priceA === null) return 1;
+        if (priceB === null) return -1;
+        const difference = state.all.sort === "price-asc" ? priceA - priceB : priceB - priceA;
+        return Math.abs(difference) > 0.0001 ? difference : byName(a, b);
+      }
+      if (state.all.sort === "unit-asc") {
+        const unitA = numberOrNull(a.unit_price);
+        const unitB = numberOrNull(b.unit_price);
+        if (unitA === null && unitB === null) return byName(a, b);
+        if (unitA === null) return 1;
+        if (unitB === null) return -1;
+        const difference = unitA - unitB;
+        return Math.abs(difference) > 0.0001 ? difference : byName(a, b);
+      }
+      return byName(a, b);
+    });
+
+    const total = rows.length;
+    const shown = rows.slice(0, state.all.limit);
+    if (!total) {
+      results.innerHTML = '<p class="history-empty">No saved product matches these filters. Change the search, category or stock filter.</p>';
+    } else {
+      results.innerHTML = shown.map(allProductRowHtml).join("");
+    }
+    status.textContent = total
+      ? `Showing ${formatNumber(shown.length)} of ${formatNumber(total)} product(s). Click a product for its saved price history.`
+      : "0 products match these filters.";
+    if (more) {
+      more.hidden = total <= shown.length;
+      more.textContent = `Show more products (${formatNumber(Math.max(total - shown.length, 0))} more)`;
+    }
+  }
+
+  function setMode(mode, options = {}) {
+    const next = mode === "all" || mode === "drops" ? mode : "rtc";
+    state.mode = next;
+    document.querySelectorAll("[data-entry]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.entry === next));
+    });
+    document.querySelectorAll("[data-view-group]").forEach((section) => {
+      section.hidden = section.dataset.viewGroup !== next;
+    });
+    const hash = next === "rtc" ? "" : `#${next}`;
+    if (!options.fromHash && window.location.hash !== hash) {
+      if (hash) {
+        window.location.hash = hash;
+      } else if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+    }
+    if (next === "all") {
+      state.all.limit = 100;
+      renderAllProducts();
+    } else if (next === "drops") {
+      renderDropsView();
+    }
+    if (!options.skipScroll) {
+      const target = next === "all" ? $("all-products-view") : next === "drops" ? $("price-drops-view") : $("products");
+      if (target && target.scrollIntoView) {
+        const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+      }
+    }
   }
 
   function renderHistoryResults() {
@@ -1511,6 +1697,50 @@
   }
 
   function bindEvents() {
+    document.querySelectorAll("[data-entry]").forEach((button) => {
+      button.addEventListener("click", () => setMode(button.dataset.entry));
+    });
+
+    window.addEventListener("hashchange", () => {
+      const hash = String(window.location.hash || "").replace(/^#/, "");
+      if (hash !== "all" && hash !== "drops" && hash !== "rtc" && hash !== "") return;
+      const next = hash || "rtc";
+      if (next !== state.mode) setMode(next, { fromHash: true });
+    });
+
+    let allSearchTimer = null;
+    $("all-search").addEventListener("input", (event) => {
+      state.all.query = event.target.value;
+      window.clearTimeout(allSearchTimer);
+      allSearchTimer = window.setTimeout(() => {
+        state.all.limit = 100;
+        renderAllProducts();
+      }, 100);
+    });
+
+    $("all-category").addEventListener("change", (event) => {
+      state.all.category = event.target.value;
+      state.all.limit = 100;
+      renderAllProducts();
+    });
+
+    $("all-stock").addEventListener("change", (event) => {
+      state.all.stock = event.target.value;
+      state.all.limit = 100;
+      renderAllProducts();
+    });
+
+    $("all-sort").addEventListener("change", (event) => {
+      state.all.sort = event.target.value;
+      state.all.limit = 100;
+      renderAllProducts();
+    });
+
+    $("all-more").addEventListener("click", () => {
+      state.all.limit += 100;
+      renderAllProducts();
+    });
+
     $("snapshot-select").addEventListener("change", (event) => {
       const index = Number(event.target.value);
       if (Number.isInteger(index) && index >= 0 && index < state.snapshots.length) {
@@ -1679,6 +1909,10 @@
     populateSnapshotSelect();
     bindEvents();
     renderHistorySection();
+    const initialHash = String(window.location.hash || "").replace(/^#/, "");
+    if (initialHash === "all" || initialHash === "drops") {
+      setMode(initialHash, { fromHash: true, skipScroll: true });
+    }
     if (state.snapshots.length) {
       loadSnapshot(state.snapshots.length - 1);
     } else {

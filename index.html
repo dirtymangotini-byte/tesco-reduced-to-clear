@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <a class="skip-link" href="#products">Skip to products</a>
+  <a class="skip-link" href="#entry-points">Skip to views</a>
   <div class="page">
     <header class="masthead">
       <div class="masthead__bar">
@@ -31,7 +31,21 @@
         </div>
       </div>
 
-      <div class="hero">
+      <nav class="entry-points" id="entry-points" aria-label="Choose a view">
+        <button type="button" class="entry entry--all" data-entry="all" aria-pressed="false">
+          <span class="entry__kicker">Full store</span>
+          <span class="entry__title">All products</span>
+          <span class="entry__hint">Search, filter and sort every product. Tap a product for its saved price chart.</span>
+        </button>
+        <button type="button" class="entry entry--drops" data-entry="drops" aria-pressed="false">
+          <span class="entry__kicker">Price cuts</span>
+          <span class="entry__title">Price drops</span>
+          <span class="entry__hint">Only products whose price fell between saved scans. Biggest drop first.</span>
+        </button>
+        <button type="button" class="entry__rtc" data-entry="rtc" id="entry-rtc" aria-pressed="true">Reduced to Clear tracker</button>
+      </nav>
+
+      <div class="hero" data-view-group="rtc">
         <div class="hero__ticket" aria-live="polite">
           <span class="ticket__label" id="ticket-label">Reduced to Clear · count</span>
           <strong id="total-count">—</strong>
@@ -53,7 +67,63 @@
     <div id="page-error" class="page-error" role="alert" hidden></div>
 
     <main>
-      <section class="change-board" aria-labelledby="changes-heading">
+      <section class="entry-view all-products-view" id="all-products-view" data-view-group="all" hidden aria-labelledby="all-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="all-heading">All products</h2>
+            <p id="all-note">Every product saved in the latest full-store scan. Click a product to open its saved price history.</p>
+          </div>
+          <p id="all-meta" class="history-meta"></p>
+        </div>
+        <div class="filters filters--view" role="search" aria-label="Filter all products">
+          <label class="field field--search">
+            <span>Search</span>
+            <input id="all-search" type="search" placeholder="Name, product code, category or brand…" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Category</span>
+            <select id="all-category">
+              <option value="all">All categories</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Stock</span>
+            <select id="all-stock">
+              <option value="all">All stock</option>
+              <option value="IN_STOCK">In stock</option>
+              <option value="LOW_STOCK">Low stock</option>
+              <option value="OUT_OF_STOCK">Out of stock</option>
+              <option value="UNKNOWN">Stock unknown</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Sort</span>
+            <select id="all-sort">
+              <option value="name">Name A–Z</option>
+              <option value="price-asc">Price: low to high</option>
+              <option value="price-desc">Price: high to low</option>
+              <option value="unit-asc">Unit price: low to high</option>
+            </select>
+          </label>
+        </div>
+        <p id="all-status" class="history-search-note" aria-live="polite">Loading the latest full-store scan…</p>
+        <div id="all-results" class="history-results"></div>
+        <button type="button" class="ghost-btn" id="all-more" hidden>Show more products</button>
+        <p class="history-empty">Saved scans only. A product with one saved scan has one price point and no earlier prices are invented.</p>
+      </section>
+
+      <section class="entry-view drops-view" id="price-drops-view" data-view-group="drops" hidden aria-labelledby="drops-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="drops-heading">Price drops</h2>
+            <p id="drops-note">Only products whose price fell between the latest saved scan and the saved scan before it. Biggest drop first.</p>
+          </div>
+          <p id="drops-meta" class="history-meta"></p>
+        </div>
+        <div id="drops-list" class="drops-list"></div>
+      </section>
+
+      <section class="change-board" data-view-group="rtc" aria-labelledby="changes-heading">
         <div class="section-head">
           <div>
             <h2 id="changes-heading">Since the previous scan</h2>
@@ -84,7 +154,7 @@
         </div>
       </section>
 
-      <section class="workspace" aria-label="Products and watchlist">
+      <section class="workspace" data-view-group="rtc" aria-label="Products and watchlist">
         <div class="products-pane" id="products">
           <div class="section-head section-head--list">
             <div>
@@ -183,7 +253,7 @@
         </aside>
       </section>
 
-      <section class="history" id="price-history" aria-labelledby="history-heading">
+      <section class="history" id="price-history" data-view-group="rtc" aria-labelledby="history-heading">
         <div class="section-head">
           <div>
             <h2 id="history-heading">Store price history</h2>
@@ -227,7 +297,7 @@
         </div>
       </div>
 
-      <section class="notes" aria-labelledby="limits-heading">
+      <section class="notes" data-view-group="rtc" aria-labelledby="limits-heading">
         <div class="notes__head">
           <h2 id="limits-heading">What this page can and cannot show</h2>
           <p id="data-note">Data comes from saved Tesco scan snapshots. Nothing is filled in by hand.</p>

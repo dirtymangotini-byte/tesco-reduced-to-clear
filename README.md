@@ -8,6 +8,10 @@ Read-only tool that builds a saved price history for every online product at one
 
 Open [index.html](index.html) in a browser. It reads the compact files in [data/site](data/site) and needs no server, build step or login.
 
+- **Two top-level entry points at the top of the page** (above the masthead hero, on phone and desktop):
+  - **All products** opens the full store product list from the latest full-store scan, with search, category and stock filters, sorts (name, price low to high, price high to low, unit price low to high) and 100 products per page with a **Show more** button. Click any product for its saved price-history chart. The catalog is lazy-loaded from the monthly history file, so the initial page stays small.
+  - **Price drops** opens a drops-only view: products whose price fell between the latest saved scan and the saved scan before it, biggest drop first, with the drop amount and percent shown. When no drop has been recorded yet, the view says so plainly. Each drop opens its saved price-history chart.
+  - The **Reduced to Clear tracker** button returns to the clearance list, watchlist, snapshots and store price history. The chosen view is kept in the URL hash (`#all` or `#drops`).
 - Choose any saved snapshot from the date selector.
 - See new items, price drops, validity changes and removed items against the previous snapshot.
 - Search, filter by category or stock, and sort by price, newest, **biggest % discount** against the was-price, **biggest cash amount off was-price**, or **biggest discount since the last price change** in saved snapshots. Items with no was-price or no recorded price drop go last with a clear note.
