@@ -1,20 +1,20 @@
 Tesco Reduced to Clear - New Malden Extra (store 2934)
-Scanned: 18/12/2026 21:59 GMT (2026-12-18T21:59:07Z)
-Products found: 2402
-Stock: 1505 in stock, 593 low stock, 28 out of stock, 276 unknown
+Scanned: 19/12/2026 12:27 GMT (2026-12-19T12:27:40Z)
+Products found: 2614
+Stock: 1547 in stock, 567 low stock, 28 out of stock, 472 unknown
 Marketplace Reduced to Clear rows skipped: 0
-Category scan: 264 pages; 47586 category rows inspected; search supplement: 24 pages; total 132 HTTP requests, 0 cache hits
+Category scan: 264 pages; 47344 category rows inspected; search supplement: 21 pages; total 132 HTTP requests, 0 cache hits
 Categories: 14 of 15 superdepartments walked in 3 sort orders; 14 category lists read to the end, 0 capped lists split into children, 0 capped leaf shelves, 0 errors; excluded: Marketplace
-Rechecked previous product IDs: 2373 checked, 2373 still Reduced to Clear
+Rechecked previous product IDs: 2400 checked, 2400 still Reduced to Clear
 Coverage: expanded all-listings scan (all non-Marketplace categories in 3 sort orders, sale/clothing searches in 3 sort orders, previous IDs rechecked).
-Coverage note: Walked all 14 non-Marketplace superdepartments by category in 3 sort orders with the offers and productSource Ghs filters; 14 category lists were read to the end (0 capped lists split into children, 0 capped leaf shelves). Also walked the sale and clothing searches in 3 sort orders and rechecked 2373 previously known product codes (2373 still Reduced to Clear). Excluded superdepartments: Marketplace. Products hidden from every online listing that were never seen before, and in-store-only reductions, cannot be reached.
+Coverage note: Walked all 14 non-Marketplace superdepartments by category in 3 sort orders with the offers and productSource Ghs filters; 14 category lists were read to the end (0 capped lists split into children, 0 capped leaf shelves). Also walked the sale and clothing searches in 3 sort orders and rechecked 2400 previously known product codes (2400 still Reduced to Clear). Excluded superdepartments: Marketplace. Products hidden from every online listing that were never seen before, and in-store-only reductions, cannot be reached.
 Supplied product IDs checked: 2 requested, 2 with Reduced to Clear.
 Top categories:
-  2361  Clothing & Accessories
+  2573  Clothing & Accessories
     24  Parties & Seasonal
     14  Home & Furniture
      2  Christmas
      1  (unknown)
-CSV:  data/snapshots/new-malden-extra/2026-12-18_215907/products.csv
-JSON: data/snapshots/new-malden-extra/2026-12-18_215907/products.json
-Summary JSON: data/snapshots/new-malden-extra/2026-12-18_215907/summary.json
+CSV:  data/snapshots/new-malden-extra/2026-12-19_122740/products.csv
+JSON: data/snapshots/new-malden-extra/2026-12-19_122740/products.json
+Summary JSON: data/snapshots/new-malden-extra/2026-12-19_122740/summary.json
