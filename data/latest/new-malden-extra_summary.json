@@ -5,31 +5,31 @@
     "store_id": "2934",
     "address": "300 Beverley Way, New Malden KT3 4PJ"
   },
-  "scanned_at": "2026-12-19T12:27:40Z",
-  "scanned_at_uk": "19/12/2026 12:27 GMT",
-  "finished_at": "2026-12-19T12:33:37Z",
-  "total_rtc_products": 2614,
-  "in_stock": 1547,
-  "low_stock": 567,
+  "scanned_at": "2026-12-20T12:33:45Z",
+  "scanned_at_uk": "20/12/2026 12:33 GMT",
+  "finished_at": "2026-12-20T12:40:00Z",
+  "total_rtc_products": 2854,
+  "in_stock": 1511,
+  "low_stock": 579,
   "out_of_stock": 28,
-  "stock_unknown": 472,
+  "stock_unknown": 736,
   "marketplace_rtc_skipped": 0,
-  "rtc_rows_seen_before_dedupe": 9381,
+  "rtc_rows_seen_before_dedupe": 9462,
   "search_seeds": 0,
   "seeds_complete": 0,
   "seeds_capped": 0,
-  "pages_scanned": 285,
-  "result_nodes_inspected": 53487,
+  "pages_scanned": 288,
+  "result_nodes_inspected": 54552,
   "included_tpnc_requested": 2,
   "included_tpnc_rtc": 2,
   "included_tpnc": [
     "330748785",
     "349677120"
   ],
-  "http_requests": 132,
+  "http_requests": 139,
   "cache_hits": 0,
   "coverage": "expanded",
-  "coverage_note": "Walked all 14 non-Marketplace superdepartments by category in 3 sort orders with the offers and productSource Ghs filters; 14 category lists were read to the end (0 capped lists split into children, 0 capped leaf shelves). Also walked the sale and clothing searches in 3 sort orders and rechecked 2400 previously known product codes (2400 still Reduced to Clear). Excluded superdepartments: Marketplace. Products hidden from every online listing that were never seen before, and in-store-only reductions, cannot be reached.",
+  "coverage_note": "Walked all 14 non-Marketplace superdepartments by category in 3 sort orders with the offers and productSource Ghs filters; 14 category lists were read to the end (0 capped lists split into children, 0 capped leaf shelves). Also walked the sale and clothing searches in 3 sort orders and rechecked 2612 previously known product codes (2612 still Reduced to Clear). Excluded superdepartments: Marketplace. Products hidden from every online listing that were never seen before, and in-store-only reductions, cannot be reached.",
   "mode": "expanded",
   "scan_method": "category",
   "category_coverage_complete": true,
@@ -42,8 +42,8 @@
   "categories_split": 0,
   "categories_capped": 0,
   "categories_errors": 0,
-  "category_pages_scanned": 264,
-  "category_rows_inspected": 47344,
+  "category_pages_scanned": 267,
+  "category_rows_inspected": 48266,
   "category_errors": [],
   "category_coverage": [
     {
@@ -51,7 +51,7 @@
       "name": "Groceries & Essentials",
       "label": "superDepartment",
       "path": "Groceries & Essentials",
-      "total_reported": 7475,
+      "total_reported": 7499,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -68,7 +68,7 @@
       "name": "Clothing & Accessories",
       "label": "superDepartment",
       "path": "Clothing & Accessories",
-      "total_reported": 1020,
+      "total_reported": 1003,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -85,7 +85,7 @@
       "name": "Christmas",
       "label": "superDepartment",
       "path": "Christmas",
-      "total_reported": 1609,
+      "total_reported": 1662,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -102,7 +102,7 @@
       "name": "Tesco Finest",
       "label": "superDepartment",
       "path": "Tesco Finest",
-      "total_reported": 765,
+      "total_reported": 774,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -119,7 +119,7 @@
       "name": "Baby & Toddler",
       "label": "superDepartment",
       "path": "Baby & Toddler",
-      "total_reported": 325,
+      "total_reported": 335,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -136,17 +136,17 @@
       "name": "Health & Beauty",
       "label": "superDepartment",
       "path": "Health & Beauty",
-      "total_reported": 3154,
+      "total_reported": 3212,
       "sorts": [
         "price-ascending",
         "price-descending",
         "relevance"
       ],
-      "pages_read": 48,
+      "pages_read": 51,
       "outcome": "walked",
       "complete": true,
       "error": "",
-      "pages_available": 48
+      "pages_available": 51
     },
     {
       "id": "b;UGV0cw==",
@@ -170,7 +170,7 @@
       "name": "Home & Furniture",
       "label": "superDepartment",
       "path": "Home & Furniture",
-      "total_reported": 430,
+      "total_reported": 501,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -187,7 +187,7 @@
       "name": "Electronics & Gaming",
       "label": "superDepartment",
       "path": "Electronics & Gaming",
-      "total_reported": 117,
+      "total_reported": 164,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -221,7 +221,7 @@
       "name": "Parties & Seasonal",
       "label": "superDepartment",
       "path": "Parties & Seasonal",
-      "total_reported": 256,
+      "total_reported": 258,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -255,7 +255,7 @@
       "name": "Hobbies & Stationery",
       "label": "superDepartment",
       "path": "Hobbies & Stationery",
-      "total_reported": 219,
+      "total_reported": 248,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -272,7 +272,7 @@
       "name": "Garden, DIY & Car Care",
       "label": "superDepartment",
       "path": "Garden, DIY & Car Care",
-      "total_reported": 63,
+      "total_reported": 68,
       "sorts": [
         "price-ascending",
         "price-descending",
@@ -291,7 +291,7 @@
     {
       "query": "sale",
       "sort_by": "price-ascending",
-      "total_matches": 963,
+      "total_matches": 947,
       "pages_read": 5,
       "pages_available": 5,
       "rtc_rows_seen": 0,
@@ -301,7 +301,7 @@
     {
       "query": "sale",
       "sort_by": "price-descending",
-      "total_matches": 963,
+      "total_matches": 947,
       "pages_read": 5,
       "pages_available": 5,
       "rtc_rows_seen": 0,
@@ -311,7 +311,7 @@
     {
       "query": "sale",
       "sort_by": "relevance",
-      "total_matches": 963,
+      "total_matches": 947,
       "pages_read": 5,
       "pages_available": 5,
       "rtc_rows_seen": 0,
@@ -321,7 +321,7 @@
     {
       "query": "clothing",
       "sort_by": "price-ascending",
-      "total_matches": 284,
+      "total_matches": 277,
       "pages_read": 2,
       "pages_available": 2,
       "rtc_rows_seen": 0,
@@ -331,7 +331,7 @@
     {
       "query": "clothing",
       "sort_by": "price-descending",
-      "total_matches": 284,
+      "total_matches": 277,
       "pages_read": 2,
       "pages_available": 2,
       "rtc_rows_seen": 0,
@@ -341,7 +341,7 @@
     {
       "query": "clothing",
       "sort_by": "relevance",
-      "total_matches": 284,
+      "total_matches": 277,
       "pages_read": 2,
       "pages_available": 2,
       "rtc_rows_seen": 0,
@@ -349,11 +349,11 @@
       "error": ""
     }
   ],
-  "carried_forward_checked": 2400,
-  "carried_forward_rtc": 2400,
+  "carried_forward_checked": 2612,
+  "carried_forward_rtc": 2612,
   "carried_forward_errors": [],
   "top_categories": {
-    "Clothing & Accessories": 2573,
+    "Clothing & Accessories": 2813,
     "Parties & Seasonal": 24,
     "Home & Furniture": 14,
     "Christmas": 2,
