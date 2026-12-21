@@ -59,6 +59,7 @@
     historyPromise: null,
     allProducts: null,
     allProductsPromise: null,
+    lookupSeq: 0,
     historyQueryTimer: null,
     mode: "rtc",
     all: { query: "", category: "all", stock: "all", sort: "name", limit: 100 },
@@ -1734,6 +1735,7 @@
           price: numberOrNull(current[1]),
           unit_price: numberOrNull(current[2]),
           stock_status: STOCK_STATUS_LABEL(stockStatus),
+          stock_code: stockStatus,
           stock_qty: numberOrNull(current[4]),
           source: scan.kind === "store_all" ? "Full-store scan" : "Reduced to Clear snapshot",
         });
@@ -2337,6 +2339,73 @@
     }
   }
 
+  async function runSavedLookup(raw) {
+    const note = $("all-lookup-note");
+    const result = $("all-lookup-result");
+    if (!note || !result) return;
+    const seq = (state.lookupSeq || 0) + 1;
+    state.lookupSeq = seq;
+    const text = String(raw || "").trim();
+    const tpnc = parseTpncInput(text);
+    if (!tpnc) {
+      result.innerHTML = "";
+      note.textContent = text
+        ? "Could not read a product code from that text. Enter a numeric product code (6–12 digits) or a Tesco product link."
+        : "Enter a numeric product code (6–12 digits) or a Tesco product link.";
+      return;
+    }
+    result.innerHTML = "";
+    note.textContent = `Looking up product ${tpnc} in the saved price history…`;
+    const history = manifestHistory();
+    if (!history || !history.months || !history.months.length) {
+      note.textContent = "No saved price history is in the manifest yet.";
+      return;
+    }
+    try {
+      await loadHistoryMonths();
+    } catch (error) {
+      if (seq !== state.lookupSeq) return;
+      note.textContent = `Could not load the saved price history. ${error.message || ""}`.trim();
+      return;
+    }
+    if (seq !== state.lookupSeq) return;
+    const item = reconstructHistory(tpnc);
+    const points = item.points;
+    if (!points.length) {
+      const inRtcNow = Boolean(state.currentMap && state.currentMap.has(tpnc));
+      note.textContent = inRtcNow
+        ? `Product ${tpnc} is in the current Reduced to Clear snapshot, but no saved price history was found for it.`
+        : `Product ${tpnc} is not in the saved price history. Saved scans cover ${formatNumber(history.product_count)} product(s). Check the code, or try again after the next scan.`;
+      return;
+    }
+    if (!state.priceChecks) buildPriceChecks();
+    const meta = item.meta || [];
+    const first = points[0];
+    const latest = points[points.length - 1];
+    const inRtcNow = Boolean(state.currentMap && state.currentMap.has(tpnc));
+    const unitOfMeasure = meta[3] || meta[2] || "each";
+    const unit =
+      latest.unit_price !== null && latest.unit_price !== undefined
+        ? `${formatMoney(latest.unit_price)} / ${escapeHtml(unitOfMeasure)}`
+        : "—";
+    const fullCount = points.filter((point) => point.kind === "store_all").length;
+    const rtcCount = points.length - fullCount;
+    const scanBits = [];
+    if (fullCount) scanBits.push(`${formatNumber(fullCount)} full-store scan(s)`);
+    if (rtcCount) scanBits.push(`${formatNumber(rtcCount)} Reduced to Clear snapshot(s)`);
+    const scansText = `${formatNumber(points.length)} saved scan(s)${scanBits.length ? `: ${scanBits.join(", ")}` : ""}`;
+    const tag = inRtcNow
+      ? '<span class="lookup-tag">In the current Reduced to Clear list</span>'
+      : '<span class="lookup-tag lookup-tag--not-rtc">Not in the current Reduced to Clear list</span>';
+    result.innerHTML = `<button type="button" class="history-result" data-history-tpnc="${escapeHtml(tpnc)}" title="Open saved price history">
+      <span class="history-result__main"><strong>${escapeHtml(meta[0] || `TPNC ${tpnc}`)}</strong><span>TPNC ${escapeHtml(tpnc)}${meta[2] ? ` · ${escapeHtml(meta[2])}` : ""}${meta[4] ? ` · ${escapeHtml(meta[4])}` : ""}</span></span>
+      <span class="history-result__meta">${escapeHtml(meta[1] || "No category")}${tag}<span>${stockChip(latest.stock_code, latest.stock_qty)}</span></span>
+      <span class="history-result__price"><strong>${formatMoney(latest.price)}</strong><span>${unit}</span>${priceCheckFlagHtml(tpnc)}</span>
+    </button>
+    <div class="lookup-actions"><button type="button" class="ghost-btn lookup-open" data-history-tpnc="${escapeHtml(tpnc)}">Open price chart</button></div>`;
+    note.textContent = `Found TPNC ${tpnc} in the saved price history: ${scansText}. First recorded ${formatTimestamp(first.at)}, latest ${formatTimestamp(latest.at)}${latest.source ? `, from a ${latest.source.toLowerCase()}` : ""}. Stock is from that saved scan, not live. Click the result or the button to open its price chart.`;
+  }
+
   function renderHistoryResults() {
     const note = $("history-search-note");
     const results = $("history-results");
@@ -2826,6 +2895,15 @@
       const area = $("watch-import");
       if (importWatchText(area ? area.value : "") && area) area.value = "";
     });
+
+    const lookupForm = $("all-lookup-form");
+    if (lookupForm) {
+      lookupForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const lookupInput = $("all-lookup");
+        runSavedLookup(lookupInput ? lookupInput.value : "");
+      });
+    }
 
     let allSearchTimer = null;
     $("all-search").addEventListener("input", (event) => {

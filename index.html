@@ -83,7 +83,7 @@
         <div class="section-head">
           <div>
             <h2 id="all-heading">All products</h2>
-            <p id="all-note">Every product saved in the latest full-store scan. Click a product to open its saved price history.</p>
+            <p id="all-note">Every product saved in the latest full-store scan. Click a product to open its saved price history. Use the lookup to find any saved product by code or Tesco link, even when it is not Reduced to Clear.</p>
           </div>
           <div class="section-head__tools">
             <p id="all-meta" class="history-meta"></p>
@@ -122,6 +122,16 @@
             </select>
           </label>
         </div>
+        <form id="all-lookup-form" class="lookup-form" novalidate>
+          <label for="all-lookup">Look up any saved product by code or Tesco link</label>
+          <p class="lookup-form__note">Works for any product in the saved price history, even when it is not Reduced to Clear. The chart shows the regular saved price, not Clubcard prices.</p>
+          <div class="lookup-form__row">
+            <input id="all-lookup" type="search" placeholder="Product code or Tesco product link, e.g. 330749757" autocomplete="off">
+            <button type="submit">Look up</button>
+          </div>
+          <p id="all-lookup-note" class="history-search-note" role="status" aria-live="polite"></p>
+          <div id="all-lookup-result" class="history-results"></div>
+        </form>
         <p id="all-status" class="history-search-note" aria-live="polite">Loading the latest full-store scan…</p>
         <div id="all-results" class="history-results"></div>
         <button type="button" class="ghost-btn" id="all-more" hidden>Show more products</button>
@@ -388,6 +398,7 @@
           <li><strong>All-listings online scan.</strong> New scans read every non-Marketplace store category in all 3 sort orders with Tesco's offers filter, walk the sale and clothing searches in all 3 sort orders, and recheck previously known product codes. This is the closest reachable list, not a guarantee of every live clearance product: products hidden from every listing that were never seen before, Marketplace listings and in-store-only reductions remain out of reach. Older saved snapshots are best-effort. Counts can change between scans.</li>
           <li><strong>Hourly online stock.</strong> Online stock is Tesco's hourly snapshot and can be wrong. An online “Out of stock” result is not final. Record what you see in the watchlist as an in-store count.</li>
           <li><strong>Hidden and in-store items.</strong> Products absent from search, and shelf reductions that never reach tesco.com, may not appear. A direct product code can be checked with <code>scan --include-tpnc</code>, then watched here.</li>
+          <li><strong>Clubcard and member prices.</strong> Price history saves the regular price seen in each scan, not Clubcard or other member-only prices. Products that are not Reduced to Clear are not in the tracker list. Use the lookup in All products to find any product code or Tesco link in the saved price history and open its chart.</li>
           <li><strong>Price history only shows saved scans.</strong> Each chart states its first recorded date and the number of saved scans. The full-store scan saves every product it reaches; earlier RTC snapshots count as saved scans for the products they contain. Scans before the tracker existed cannot be reconstructed, and hidden or in-store-only products may be missing. History files are split by month so the repository and site can grow without one huge file.</li>
           <li><strong>Your watchlist is local.</strong> Stars are stored in this browser on this device. They are not sent to Tesco or GitHub.</li>
         </ul>
