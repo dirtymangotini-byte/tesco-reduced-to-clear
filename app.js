@@ -1208,12 +1208,13 @@
     const candidates = [];
     if (history && history.latest_recorded_at) candidates.push(history.latest_recorded_at);
     if (state.snapshots.length) candidates.push(state.snapshots[state.snapshots.length - 1].scanned_at || "");
-    if (window.TESCO_TRACKER_MANIFEST && window.TESCO_TRACKER_MANIFEST.generated_at) candidates.push(window.TESCO_TRACKER_MANIFEST.generated_at);
     let best = "";
     candidates.forEach((value) => {
       const ms = Date.parse(value);
       if (Number.isFinite(ms) && (!best || ms > Date.parse(best))) best = value;
     });
+    // Only fall back to the page build time when no scan time is recorded.
+    if (!best && window.TESCO_TRACKER_MANIFEST && window.TESCO_TRACKER_MANIFEST.generated_at) best = window.TESCO_TRACKER_MANIFEST.generated_at;
     return best;
   }
 
@@ -2028,10 +2029,10 @@
   function dropsNoteText(win, shown, total, capped) {
     const history = manifestHistory();
     if (win === "latest") {
-      let text = "Products whose price fell between the latest saved scan and the saved scan before it. Biggest drop first.";
+      let text = "Products whose price fell between the latest saved scan and the saved scan before it.";
       if (capped) text += " The 20 biggest drops are listed. Use the button to load every drop from the saved price history.";
-      else if (total) text += ` ${formatNumber(total)} drop(s) saved. Biggest drop first.`;
-      return text;
+      else if (total) text += ` ${formatNumber(total)} drop(s) saved.`;
+      return text + " Biggest drop first.";
     }
     if (win === "first") {
       return `Products whose price now is lower than the first saved price for that product, from ${formatTimestamp(history.first_recorded_at)}. Biggest drop first.`;

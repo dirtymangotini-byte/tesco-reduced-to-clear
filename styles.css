@@ -2233,7 +2233,15 @@ body.modal-open {
   font-size: 0.78rem;
 }
 
-.drops-controls {
+.filters {
+  grid-template-columns: minmax(150px, 1.3fr) minmax(120px, 1fr) minmax(100px, 0.8fr) minmax(170px, 1.2fr) minmax(130px, 0.9fr);
+}
+
+.filters--view {
+  grid-template-columns: minmax(160px, 1.6fr) minmax(140px, 1.1fr) minmax(120px, 0.8fr) minmax(170px, 1.1fr);
+}
+
+.filters--view.drops-controls {
   grid-template-columns: minmax(160px, 1.1fr) minmax(150px, 1.3fr) minmax(140px, 0.9fr);
 }
 
