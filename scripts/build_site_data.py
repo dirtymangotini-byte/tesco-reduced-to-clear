@@ -446,6 +446,25 @@ def build_store_history(store_key: str, store_meta: dict[str, str]) -> dict[str,
             }
         )
 
+    # Small drops file: every price drop between the latest two saved scans per
+    # product, so the drops view does not need the full monthly history file.
+    drops_out_dir = SITE_HISTORY_ROOT / store_key
+    drops_out_dir.mkdir(parents=True, exist_ok=True)
+    drops_js = drops_out_dir / "drops.js"
+    drops_payload = {
+        "latest_recorded_at": ordered_scans[-1].get("at") if ordered_scans else "",
+        "drops": drops,
+        "drops_count": len(drops),
+        "rises_count": len(rises),
+    }
+    compact_drops = json.dumps(drops_payload, ensure_ascii=False, separators=(",", ":"))
+    drops_js.write_text(
+        "window.TESCO_TRACKER_DROPS = window.TESCO_TRACKER_DROPS || {};\n"
+        f"window.TESCO_TRACKER_DROPS[{json.dumps(store_key)}] = {compact_drops};\n",
+        encoding="utf-8",
+    )
+    drops_script = f"data/site/history/{store_key}/drops.js"
+
     full_scans = [scan for scan in ordered_scans if scan.get("kind") == "store_all"]
     rtc_scans = [scan for scan in ordered_scans if scan.get("kind") == "rtc_snapshot"]
     latest_full = full_scans[-1] if full_scans else None
@@ -469,6 +488,9 @@ def build_store_history(store_key: str, store_meta: dict[str, str]) -> dict[str,
         ),
         "top_drops": drops[:MOVER_LIMIT],
         "top_rises": rises[:MOVER_LIMIT],
+        "drops_file": drops_script,
+        "drops_count": len(drops),
+        "rises_count": len(rises),
     }
 
 
@@ -616,6 +638,7 @@ def main() -> int:
                 "months": [], "scan_count": 0, "full_scan_count": 0, "rtc_scan_count": 0,
                 "product_count": 0, "first_recorded_at": "", "latest_recorded_at": "",
                 "latest_full_scan": None, "top_drops": [], "top_rises": [],
+                "drops_file": "", "drops_count": 0, "rises_count": 0,
             }
 
     default_store = store_config.get("default_store")

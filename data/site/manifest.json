@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-20T12:47:51Z",
+  "generated_at": "2026-12-21T11:02:51Z",
   "default_store": "new-malden-extra",
   "stores": {
     "new-malden-extra": {
@@ -684,7 +684,10 @@
             "stock_status": "IN_STOCK",
             "scan_count": 2
           }
-        ]
+        ],
+        "drops_file": "data/site/history/new-malden-extra/drops.js",
+        "drops_count": 41,
+        "rises_count": 12
       }
     }
   }

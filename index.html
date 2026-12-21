@@ -28,8 +28,10 @@
           <select id="snapshot-select" disabled>
             <option>Loading snapshots…</option>
           </select>
+          <button type="button" class="ghost-btn snapshot-picker__share" id="snapshot-share">Share this snapshot</button>
         </div>
       </div>
+      <div id="snapshot-share-box" class="share-box share-box--top" hidden></div>
 
       <nav class="entry-points" id="entry-points" aria-label="Choose a view">
         <button type="button" class="entry entry--all" data-entry="all" aria-pressed="false">
@@ -44,6 +46,7 @@
         </button>
         <button type="button" class="entry__rtc" data-entry="rtc" id="entry-rtc" aria-pressed="true">Reduced to Clear tracker</button>
       </nav>
+      <p class="scan-health" id="scan-health" role="status"></p>
 
       <div class="hero" data-view-group="rtc">
         <div class="hero__ticket" aria-live="polite">
@@ -67,14 +70,27 @@
     <div id="page-error" class="page-error" role="alert" hidden></div>
 
     <main>
+      <section class="visit-summary" id="visit-summary" aria-labelledby="visit-heading" hidden>
+        <div>
+          <h2 id="visit-heading">Since your last visit</h2>
+          <p id="visit-text"></p>
+        </div>
+        <div class="visit-summary__actions">
+          <button type="button" class="ghost-btn" id="visit-drops">See drops since then</button>
+        </div>
+      </section>
       <section class="entry-view all-products-view" id="all-products-view" data-view-group="all" hidden aria-labelledby="all-heading">
         <div class="section-head">
           <div>
             <h2 id="all-heading">All products</h2>
             <p id="all-note">Every product saved in the latest full-store scan. Click a product to open its saved price history.</p>
           </div>
-          <p id="all-meta" class="history-meta"></p>
+          <div class="section-head__tools">
+            <p id="all-meta" class="history-meta"></p>
+            <button type="button" class="ghost-btn" id="all-share">Share this view</button>
+          </div>
         </div>
+        <div id="all-share-box" class="share-box" hidden></div>
         <div class="filters filters--view" role="search" aria-label="Filter all products">
           <label class="field field--search">
             <span>Search</span>
@@ -118,8 +134,35 @@
             <h2 id="drops-heading">Price drops</h2>
             <p id="drops-note">Only products whose price fell between the latest saved scan and the saved scan before it. Biggest drop first.</p>
           </div>
-          <p id="drops-meta" class="history-meta"></p>
+          <div class="section-head__tools">
+            <p id="drops-meta" class="history-meta"></p>
+            <button type="button" class="ghost-btn" id="drops-share">Share these drops</button>
+          </div>
         </div>
+        <div id="drops-share-box" class="share-box" hidden></div>
+        <div class="filters filters--view drops-controls" role="search" aria-label="Filter price drops">
+          <label class="field">
+            <span>Time window</span>
+            <select id="drops-window">
+              <option value="latest">Latest 2 saved scans</option>
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+              <option value="first">Since first saved scan</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Category</span>
+            <select id="drops-category">
+              <option value="all">All categories</option>
+            </select>
+          </label>
+          <label class="field field--check">
+            <span>Online stock</span>
+            <span class="check-row"><input id="drops-instock" type="checkbox"><span>In stock only</span></span>
+          </label>
+        </div>
+        <p id="drops-count" class="history-search-note" aria-live="polite"></p>
+        <button type="button" class="ghost-btn" id="drops-load-all" hidden>Load all drops (loads saved price history)</button>
         <div id="drops-list" class="drops-list"></div>
       </section>
 
@@ -200,6 +243,14 @@
                 <option value="name">Name A–Z</option>
               </select>
             </label>
+            <label class="field">
+              <span>Group</span>
+              <select id="group-select">
+                <option value="none">No grouping</option>
+                <option value="aisle">By aisle (top category)</option>
+                <option value="shelf">By shelf (full category path)</option>
+              </select>
+            </label>
           </div>
 
           <p id="sort-note" class="sort-note" hidden></p>
@@ -233,6 +284,12 @@
             <span class="watch-count" id="watch-count" aria-label="Watched items">0</span>
           </div>
 
+          <div class="store-bar">
+            <button type="button" class="ghost-btn" id="store-mode-btn" aria-pressed="false">Start store trip</button>
+            <p id="store-trip-summary" class="store-trip" role="status" hidden></p>
+          </div>
+          <div id="watch-link-offer" class="watch-link-offer" hidden></div>
+
           <form id="watch-form" class="watch-form" novalidate>
             <label for="watch-input">Add by product code or Tesco link</label>
             <div class="watch-form__row">
@@ -241,6 +298,27 @@
             </div>
             <p id="watch-error" class="form-error" role="alert" hidden></p>
           </form>
+
+          <details class="watch-tools" id="watch-tools">
+            <summary>Back up, share or import your watchlist</summary>
+            <div class="watch-tools__body">
+              <p class="watch-tools__note">A backup code holds your starred items, in-store counts and store-trip ticks. Keep it private: anyone with the code or link can read it.</p>
+              <label for="watch-export">Backup code</label>
+              <textarea id="watch-export" rows="2" readonly placeholder="Star an item to make a backup code"></textarea>
+              <div class="watch-tools__row">
+                <button type="button" class="ghost-btn" id="watch-copy-code">Copy code</button>
+                <button type="button" class="ghost-btn" id="watch-share-link">Make share link</button>
+              </div>
+              <label for="watch-share-url" hidden id="watch-share-url-label">Share link</label>
+              <input id="watch-share-url" type="text" readonly hidden>
+              <label for="watch-import">Import a backup code or share link</label>
+              <textarea id="watch-import" rows="2" placeholder="Paste a code (RTCW1…) or a link with ?watch="></textarea>
+              <div class="watch-tools__row">
+                <button type="button" class="ghost-btn" id="watch-import-btn">Import watchlist</button>
+              </div>
+              <p id="watch-tools-status" class="watch-tools__status" role="status"></p>
+            </div>
+          </details>
 
           <div id="watch-suggest" class="watch-suggest"></div>
 
@@ -291,8 +369,12 @@
               <h2 id="history-title">Product price history</h2>
               <p id="history-subtitle"></p>
             </div>
-            <button type="button" class="ghost-btn" id="history-close" data-history-close>Close</button>
+            <div class="history-modal__actions">
+              <button type="button" class="ghost-btn" id="history-share">Share this product</button>
+              <button type="button" class="ghost-btn" id="history-close" data-history-close>Close</button>
+            </div>
           </div>
+          <div id="history-share-box" class="share-box" hidden></div>
           <div id="history-content" class="history-modal__body"></div>
         </div>
       </div>

@@ -18,6 +18,19 @@
     validity: "Validity changes since previous scan",
     removed: "Removed since previous scan",
   };
+  const LAST_VISIT_KEY = "tesco-rtc-last-visit-v1";
+  const STORE_MODE_KEY = "tesco-rtc-store-trip-v1";
+  const WATCH_BACKUP_PREFIX = "RTCW1.";
+  const STALE_AFTER_HOURS = 36;
+  const ALL_SORTS = ["name", "price-asc", "price-desc", "unit-asc"];
+  const ALL_STOCKS = ["all", "IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK", "UNKNOWN"];
+  const DROPS_WINDOW_LABELS = {
+    latest: "Latest 2 saved scans",
+    "7d": "Last 7 days",
+    "30d": "Last 30 days",
+    first: "Since first saved scan",
+    visit: "Since your last visit",
+  };
 
   const $ = (id) => document.getElementById(id);
 
@@ -49,6 +62,23 @@
     historyQueryTimer: null,
     mode: "rtc",
     all: { query: "", category: "all", stock: "all", sort: "name", limit: 100 },
+    group: "none",
+    priceChecks: null,
+    priceChecksPromise: null,
+    priceChecksScheduled: false,
+    lastVisit: null,
+    storeMode: false,
+    historyTpnc: "",
+    drops: {
+      window: "latest",
+      category: "all",
+      inStockOnly: false,
+      fileData: undefined,
+      filePromise: null,
+      loading: false,
+      error: "",
+      windowCache: new Map(),
+    },
   };
 
   function emptyChanges() {
@@ -248,6 +278,7 @@
           addedAt: entry.addedAt || "",
           inStoreCount,
           inStoreUpdatedAt: entry.inStoreUpdatedAt || "",
+          found: Boolean(entry.found),
         });
       }
       return items;
@@ -263,6 +294,33 @@
     } catch (error) {
       state.storageUnavailable = true;
     }
+  }
+
+  function readStorageJson(key) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch (error) {
+      state.storageUnavailable = true;
+    }
+  }
+
+  function loadLastVisit() {
+    const data = readStorageJson(LAST_VISIT_KEY);
+    if (data && typeof data.at === "string" && Number.isFinite(Date.parse(data.at))) return { at: data.at };
+    return null;
+  }
+
+  function saveLastVisit(at) {
+    writeStorage(LAST_VISIT_KEY, JSON.stringify({ at }));
   }
 
   function isWatched(tpnc) {
@@ -449,6 +507,17 @@
     }
   }
 
+  function priceCheckFor(tpnc) {
+    return state.priceChecks ? state.priceChecks.get(TpncString(tpnc)) || null : null;
+  }
+
+  function priceCheckTitle(check) {
+    if (check.atLow) {
+      return `Lowest saved price: ${formatMoney(check.last)} in ${formatNumber(check.points)} saved scan(s). Earlier saved high was ${formatMoney(check.high)}.`;
+    }
+    return `Saved prices: ${formatMoney(check.low)} to ${formatMoney(check.high)} across ${formatNumber(check.points)} saved scan(s).`;
+  }
+
   function rowBadges(product, isRemoved) {
     const tpnc = TpncString(product.tpnc);
     const badges = [];
@@ -499,6 +568,15 @@
       badges.push(`<span class="badge badge--pricechange">↓ ${formatMoney(drop.amount)} off${escapeHtml(when)}</span>`);
     } else if (state.sort === "discount-change") {
       badges.push('<span class="badge badge--none">No recorded price drop</span>');
+    }
+
+    const check = priceCheckFor(tpnc);
+    if (check) {
+      if (check.atLow) {
+        badges.push(`<span class="badge badge--low" title="${escapeHtml(priceCheckTitle(check))}">Lowest saved price</span>`);
+      } else if (check.belowHigh > 0.004) {
+        badges.push(`<span class="badge badge--belowhigh" title="${escapeHtml(priceCheckTitle(check))}">↓ ${escapeHtml(formatMoney(check.belowHigh))} from saved high ${escapeHtml(formatMoney(check.high))}</span>`);
+      }
     }
 
     return badges.join("");
@@ -654,6 +732,18 @@
     items = filterItems(items);
     items = sortItems(items, isRemovedView);
 
+    let groupInfo = null;
+    if (state.group !== "none") {
+      const keyFor = (product) => (state.group === "aisle" ? topCategory(product) : String(product.category_path || "").trim() || "No category");
+      const groups = new Map();
+      items.forEach((product) => {
+        const key = keyFor(product);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(product);
+      });
+      groupInfo = { groups, keys: Array.from(groups.keys()).sort((a, b) => a.localeCompare(b)) };
+    }
+
     $("list-heading").textContent = VIEW_TITLES[view] || VIEW_TITLES.all;
     $("reset-view").hidden = view === "all";
 
@@ -680,6 +770,9 @@
       resultCount.textContent = `${formatNumber(items.length)} ${isRemovedView ? "removed " : ""}items`;
     } else {
       resultCount.textContent = `Showing ${formatNumber(items.length)} of ${formatNumber(totalBase)} ${isRemovedView ? "removed " : ""}items`;
+    }
+    if (groupInfo) {
+      resultCount.textContent += ` · grouped into ${formatNumber(groupInfo.keys.length)} group(s) by ${state.group === "aisle" ? "aisle" : "shelf"}`;
     }
 
     const sortNote = $("sort-note");
@@ -721,6 +814,16 @@
     table.hidden = false;
     emptyState.hidden = true;
     emptyState.textContent = "";
+    if (groupInfo) {
+      $("product-body").innerHTML = groupInfo.keys
+        .map((key) => {
+          const rows = groupInfo.groups.get(key);
+          const heading = `<tr class="group-row"><th colspan="7" scope="colgroup">${escapeHtml(key)} <span class="group-row__count">${formatNumber(rows.length)} item(s)</span></th></tr>`;
+          return heading + rows.map((product) => rowHtml(product, isRemovedView)).join("");
+        })
+        .join("");
+      return;
+    }
     $("product-body").innerHTML = items.map((product) => rowHtml(product, isRemovedView)).join("");
   }
 
@@ -861,7 +964,12 @@
           .join("")}</ul>`
       : "";
 
-    return `<article class="watch-item">
+    const tickHtml = state.storeMode
+      ? `<label class="store-tick"><input type="checkbox" data-found-tpnc="${escapeHtml(tpnc)}" ${entry.found ? "checked" : ""}><span>${entry.found ? "Found in store" : "Tick when found in store"}</span></label>`
+      : "";
+
+    return `<article class="watch-item${entry.found ? " is-found" : ""}">
+      ${tickHtml}
       <div class="watch-item__top">
         <div>
           <p class="watch-item__name"><a href="${url}" target="_blank" rel="noopener">${escapedName}</a></p>
@@ -896,6 +1004,9 @@
     const sub = $("watch-sub");
     $("watch-count").textContent = formatNumber(state.watchlist.length);
     renderWatchSuggest();
+    const exportBox = $("watch-export");
+    if (exportBox) exportBox.value = state.watchlist.length ? encodeWatchBackup(state.watchlist) : "";
+    renderStoreTrip();
 
     if (state.storageUnavailable) {
       sub.textContent = "Storage unavailable; watchlist resets on reload";
@@ -996,6 +1107,523 @@
     return codeMatch ? codeMatch[1] : null;
   }
 
+  function buildPriceChecks() {
+    if (state.priceChecks) return state.priceChecks;
+    const checks = new Map();
+    historyMonths().forEach((month) => {
+      const data = historyMonthData(month.id);
+      if (!data || !data.series) return;
+      const scans = Array.isArray(data.scans) ? data.scans : [];
+      Object.keys(data.series).forEach((tpnc) => {
+        const series = data.series[tpnc];
+        if (!series) return;
+        const seen = expandRanges(series.seen).sort((a, b) => a - b);
+        const events = (series.events || []).slice().sort((a, b) => Number(a[0]) - Number(b[0]));
+        let eventPos = 0;
+        let current = null;
+        let check = checks.get(tpnc) || null;
+        seen.forEach((scanIndex) => {
+          while (eventPos < events.length && Number(events[eventPos][0]) <= scanIndex) {
+            current = events[eventPos];
+            eventPos += 1;
+          }
+          const scan = scans[scanIndex];
+          const price = current ? numberOrNull(current[1]) : null;
+          if (!scan || price === null) return;
+          const at = scan.at || "";
+          if (!check) {
+            check = { tpnc, first: price, low: price, high: price, last: price, firstAt: at, lowAt: at, highAt: at, lastAt: at, points: 1 };
+          } else {
+            check.points += 1;
+            check.last = price;
+            check.lastAt = at;
+            if (price < check.low - 0.004) {
+              check.low = price;
+              check.lowAt = at;
+            }
+            if (price > check.high + 0.004) {
+              check.high = price;
+              check.highAt = at;
+            }
+          }
+        });
+        if (check) checks.set(tpnc, check);
+      });
+    });
+    checks.forEach((check) => {
+      check.atLow = check.high > check.last + 0.004 && check.last <= check.low + 0.004;
+      check.belowHigh = check.high > check.last + 0.004 ? check.high - check.last : 0;
+    });
+    state.priceChecks = checks;
+    return checks;
+  }
+
+  function ensurePriceChecks() {
+    if (state.priceChecks) return Promise.resolve(state.priceChecks);
+    if (state.priceChecksPromise) return state.priceChecksPromise;
+    state.priceChecksPromise = loadHistoryMonths()
+      .then(() => buildPriceChecks())
+      .catch(() => {
+        state.priceChecksPromise = null;
+        return null;
+      });
+    return state.priceChecksPromise;
+  }
+
+  function refreshAfterPriceChecks() {
+    if (!state.priceChecks) return;
+    if (state.mode === "all") renderAllProducts();
+    else if (state.mode === "drops") renderDropsView();
+    else renderProducts();
+    renderWatchlist();
+    renderVisitSummary();
+  }
+
+  function schedulePriceChecks() {
+    if (state.priceChecks) {
+      refreshAfterPriceChecks();
+      return;
+    }
+    if (state.priceChecksScheduled) return;
+    state.priceChecksScheduled = true;
+    const connection = navigator.connection || {};
+    const slowConnection = connection.saveData || /(^|-)2g$/.test(String(connection.effectiveType || ""));
+    if (slowConnection) {
+      // On slow or data-saving connections, price checks wait until the visitor opens a price chart or a time window.
+      state.priceChecksScheduled = false;
+      return;
+    }
+    const start = () => {
+      state.priceChecksScheduled = false;
+      ensurePriceChecks().then((checks) => {
+        if (checks) refreshAfterPriceChecks();
+      });
+    };
+    if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(start, { timeout: 3000 });
+    else window.setTimeout(start, 300);
+  }
+
+  function latestSavedScanAt() {
+    const history = manifestHistory();
+    const candidates = [];
+    if (history && history.latest_recorded_at) candidates.push(history.latest_recorded_at);
+    if (state.snapshots.length) candidates.push(state.snapshots[state.snapshots.length - 1].scanned_at || "");
+    if (window.TESCO_TRACKER_MANIFEST && window.TESCO_TRACKER_MANIFEST.generated_at) candidates.push(window.TESCO_TRACKER_MANIFEST.generated_at);
+    let best = "";
+    candidates.forEach((value) => {
+      const ms = Date.parse(value);
+      if (Number.isFinite(ms) && (!best || ms > Date.parse(best))) best = value;
+    });
+    return best;
+  }
+
+  function formatAge(hours) {
+    if (!Number.isFinite(hours)) return "an unknown time";
+    if (hours < 1) return "less than an hour";
+    if (hours < 48) return `${Math.round(hours)} hours`;
+    return `${Math.round(hours / 24)} days`;
+  }
+
+  function renderScanHealth() {
+    const el = $("scan-health");
+    if (!el) return;
+    const latestAt = latestSavedScanAt();
+    const ageHours = (Date.now() - Date.parse(latestAt)) / 3600000;
+    const stale = !Number.isFinite(ageHours) || ageHours > STALE_AFTER_HOURS;
+    const parts = [];
+    if (stale) {
+      parts.push(`Data may be out of date. Latest saved scan: ${formatTimestamp(latestAt)} (${formatAge(ageHours)} ago). The daily scan may have failed; the next good scan will update this page.`);
+    } else {
+      parts.push(`Data is current. Latest saved scan: ${formatTimestamp(latestAt)} (${formatAge(ageHours)} ago).`);
+    }
+    const latestSnapshot = state.snapshots.length ? state.snapshots[state.snapshots.length - 1] : null;
+    const viewingOlder = Boolean(state.snapshotMeta && latestSnapshot && state.snapshotMeta.id !== latestSnapshot.id);
+    if (viewingOlder) parts.push(`You are viewing an older snapshot from ${formatTimestamp(state.snapshotMeta.scanned_at)}.`);
+    el.textContent = parts.join(" ");
+    el.classList.toggle("is-stale", stale);
+    el.classList.toggle("is-older", viewingOlder);
+  }
+
+  function buildShareUrl(base, params) {
+    const search = new URLSearchParams();
+    Object.keys(params || {}).forEach((key) => {
+      const value = params[key];
+      if (value === null || value === undefined || value === "" || value === false) return;
+      search.set(key, value === true ? "1" : String(value));
+    });
+    const qs = search.toString();
+    return `${window.location.origin}${window.location.pathname}#${base}${qs ? `?${qs}` : ""}`;
+  }
+
+  function hideShareBox(id) {
+    const box = $(id);
+    if (!box) return;
+    box.hidden = true;
+    box.innerHTML = "";
+  }
+
+  function showShareBox(id, url, label) {
+    const box = $(id);
+    if (!box) return;
+    const inputId = `${id}-input`;
+    box.innerHTML = `<label class="share-box__label" for="${inputId}">${escapeHtml(label)}</label>
+      <div class="share-box__row">
+        <input id="${inputId}" type="text" readonly value="${escapeHtml(url)}">
+        <button type="button" class="ghost-btn" data-copy-target="${inputId}">Copy</button>
+      </div>
+      <p class="share-box__status" data-copy-status="${inputId}" role="status"></p>`;
+    box.hidden = false;
+    const input = $(inputId);
+    if (input) {
+      try {
+        input.focus();
+        input.select();
+      } catch (error) {
+        // Selection is a convenience only.
+      }
+    }
+  }
+
+  function copyInputText(inputId) {
+    const input = $(inputId);
+    if (!input) return;
+    const status = document.querySelector(`[data-copy-status="${inputId}"]`);
+    const mark = (message) => {
+      if (status) status.textContent = message;
+    };
+    const text = input.value;
+    const fallback = () => {
+      try {
+        input.focus();
+        input.select();
+        input.setSelectionRange(0, text.length);
+      } catch (error) {
+        // The text is already visible and can be copied by hand.
+      }
+      mark("Copy the selected text (Ctrl+C, or long-press on a phone, then Copy).");
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => mark("Copied."), fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function toBase64Url(text) {
+    const percent = encodeURIComponent(text);
+    let binary = "";
+    for (let index = 0; index < percent.length; index += 1) {
+      if (percent[index] === "%") {
+        binary += String.fromCharCode(parseInt(percent.slice(index + 1, index + 3), 16));
+        index += 2;
+      } else {
+        binary += percent[index];
+      }
+    }
+    return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function fromBase64Url(code) {
+    const padded = code.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (code.length % 4)) % 4);
+    const binary = window.atob(padded);
+    let percent = "";
+    for (let index = 0; index < binary.length; index += 1) {
+      const byte = binary.charCodeAt(index);
+      if (byte > 127 || binary[index] === "%") percent += `%${byte.toString(16).padStart(2, "0")}`;
+      else percent += binary[index];
+    }
+    return decodeURIComponent(percent);
+  }
+
+  function encodeWatchBackup(entries) {
+    const rows = (entries || []).map((entry) => [
+      entry.tpnc,
+      Number.isInteger(entry.inStoreCount) && entry.inStoreCount >= 0 ? entry.inStoreCount : null,
+      entry.inStoreUpdatedAt || "",
+      entry.addedAt || "",
+      entry.found ? 1 : 0,
+    ]);
+    return WATCH_BACKUP_PREFIX + toBase64Url(JSON.stringify(rows));
+  }
+
+  function decodeWatchBackup(text) {
+    let value = String(text || "").trim();
+    if (!value) return { entries: [], error: "Paste a backup code or a share link first." };
+    if (/^https?:\/\//i.test(value)) {
+      try {
+        const url = new URL(value);
+        value = (url.searchParams.get("watch") || "").trim();
+        if (!value) {
+          const hashQuery = String(url.hash || "").split("?")[1] || "";
+          value = (new URLSearchParams(hashQuery).get("watch") || "").trim();
+        }
+      } catch (error) {
+        return { entries: [], error: "That link could not be read." };
+      }
+    } else if (value.includes("watch=")) {
+      const query = value.split("watch=")[1] || "";
+      try {
+        value = decodeURIComponent(query.split("&")[0] || "").trim();
+      } catch (error) {
+        return { entries: [], error: "That link could not be read." };
+      }
+    }
+    value = value.replace(/\s+/g, "");
+    if (!value) return { entries: [], error: "No watchlist code was found in that text." };
+    if (!value.startsWith(WATCH_BACKUP_PREFIX)) return { entries: [], error: "This is not a watchlist backup code. A code starts with RTCW1." };
+    let rows;
+    try {
+      rows = JSON.parse(fromBase64Url(value.slice(WATCH_BACKUP_PREFIX.length)));
+    } catch (error) {
+      return { entries: [], error: "This backup code is damaged or incomplete." };
+    }
+    if (!Array.isArray(rows)) return { entries: [], error: "This backup code has no watchlist items." };
+    const entries = [];
+    const seen = new Set();
+    rows.forEach((row) => {
+      if (!Array.isArray(row)) return;
+      const tpnc = String(row[0] || "");
+      if (!isValidTpnc(tpnc) || seen.has(tpnc)) return;
+      seen.add(tpnc);
+      let count = null;
+      if (Number.isInteger(row[1]) && row[1] >= 0 && row[1] <= 99999) count = row[1];
+      entries.push({
+        tpnc,
+        inStoreCount: count,
+        inStoreUpdatedAt: typeof row[2] === "string" ? row[2] : "",
+        addedAt: typeof row[3] === "string" ? row[3] : "",
+        found: Boolean(row[4]),
+      });
+    });
+    if (!entries.length) return { entries: [], error: "No valid product codes were found in this backup code." };
+    return { entries, error: "" };
+  }
+
+  function mergeWatchEntries(entries) {
+    let added = 0;
+    let updated = 0;
+    entries.forEach((incoming) => {
+      const existing = state.watchlist.find((entry) => entry.tpnc === incoming.tpnc);
+      if (!existing) {
+        state.watchlist.push({
+          tpnc: incoming.tpnc,
+          addedAt: incoming.addedAt || new Date().toISOString(),
+          inStoreCount: incoming.inStoreCount,
+          inStoreUpdatedAt: incoming.inStoreUpdatedAt || "",
+          found: Boolean(incoming.found),
+        });
+        added += 1;
+        return;
+      }
+      if (existing.inStoreCount === null && incoming.inStoreCount !== null) {
+        existing.inStoreCount = incoming.inStoreCount;
+        existing.inStoreUpdatedAt = incoming.inStoreUpdatedAt || "";
+        updated += 1;
+      }
+      if (!existing.found && incoming.found) {
+        existing.found = true;
+        updated += 1;
+      }
+    });
+    if (added || updated) {
+      saveWatchlist();
+      state.watchlist.forEach((entry) => updateStarButtons(entry.tpnc));
+      renderWatchlist();
+    }
+    return { added, updated };
+  }
+
+  function watchShareUrl() {
+    const code = encodeWatchBackup(state.watchlist);
+    return `${window.location.origin}${window.location.pathname}?watch=${encodeURIComponent(code)}#rtc`;
+  }
+
+  function setWatchToolsStatus(message) {
+    const el = $("watch-tools-status");
+    if (el) el.textContent = message;
+  }
+
+  function importWatchText(text) {
+    const parsed = decodeWatchBackup(text);
+    if (parsed.error) {
+      setWatchToolsStatus(parsed.error);
+      return false;
+    }
+    const result = mergeWatchEntries(parsed.entries);
+    setWatchToolsStatus(
+      result.added || result.updated
+        ? `Imported ${formatNumber(parsed.entries.length)} item(s): ${formatNumber(result.added)} added, ${formatNumber(result.updated)} updated with a missing in-store count or tick.`
+        : `All ${formatNumber(parsed.entries.length)} item(s) are already on your watchlist. Nothing changed.`
+    );
+    return true;
+  }
+
+  function maybeOfferWatchLink() {
+    const box = $("watch-link-offer");
+    if (!box) return;
+    let watchParam = "";
+    try {
+      watchParam = new URLSearchParams(window.location.search).get("watch") || "";
+    } catch (error) {
+      watchParam = "";
+    }
+    if (!watchParam) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    const parsed = decodeWatchBackup(watchParam);
+    if (parsed.error) {
+      box.innerHTML = `<p>${escapeHtml(parsed.error)}</p><div class="watch-tools__row"><button type="button" class="ghost-btn" data-watch-link-ignore="1">Dismiss</button></div>`;
+      box.hidden = false;
+      return;
+    }
+    box.dataset.watchCode = watchParam;
+    box.innerHTML = `<p><strong>This link has ${formatNumber(parsed.entries.length)} watched item(s).</strong> Add them to your watchlist? Items already on your list keep their own counts and ticks.</p>
+      <div class="watch-tools__row"><button type="button" class="ghost-btn" data-watch-link-add="1">Add these items</button><button type="button" class="ghost-btn" data-watch-link-ignore="1">Ignore</button></div>`;
+    box.hidden = false;
+  }
+
+  function clearWatchParam() {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("watch") && window.history && window.history.replaceState) {
+        url.searchParams.delete("watch");
+        window.history.replaceState(null, "", url.pathname + (url.search || "") + (url.hash || ""));
+      }
+    } catch (error) {
+      // The offer stays dismissed for this view only.
+    }
+  }
+
+  function storeTripStats() {
+    let ticked = 0;
+    let noPrice = 0;
+    let totalCost = 0;
+    const total = state.watchlist.length;
+    state.watchlist.forEach((entry) => {
+      if (!entry.found) return;
+      ticked += 1;
+      const current = state.currentMap.get(entry.tpnc);
+      const old = state.previousMap.get(entry.tpnc);
+      const price = numberOrNull(current ? current.price : old ? old.price : null);
+      if (price === null) noPrice += 1;
+      else totalCost += price;
+    });
+    return { ticked, total, noPrice, totalCost: Math.round(totalCost * 100) / 100 };
+  }
+
+  function renderStoreTrip() {
+    const btn = $("store-mode-btn");
+    const summary = $("store-trip-summary");
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(state.storeMode));
+      btn.textContent = state.storeMode ? "End store trip" : "Start store trip";
+    }
+    const aside = $("watchlist");
+    if (aside) aside.classList.toggle("is-store-mode", state.storeMode);
+    if (!summary) return;
+    if (!state.storeMode) {
+      summary.hidden = true;
+      summary.innerHTML = "";
+      return;
+    }
+    const stats = storeTripStats();
+    summary.hidden = false;
+    const costText = `${formatMoney(stats.totalCost)} at the latest saved prices${stats.noPrice ? `, plus ${formatNumber(stats.noPrice)} ticked item(s) with no saved price` : ""}`;
+    summary.innerHTML = `<strong>Store trip: ${formatNumber(stats.ticked)} of ${formatNumber(stats.total)} item(s) ticked</strong> · ${escapeHtml(costText)}${stats.ticked ? ' <button type="button" class="ghost-btn store-trip__reset" data-store-reset="1">Clear ticks</button>' : ""}`;
+  }
+
+  function toggleFound(tpnc, checked) {
+    const entry = state.watchlist.find((item) => item.tpnc === TpncString(tpnc));
+    if (!entry) return;
+    entry.found = Boolean(checked);
+    saveWatchlist();
+    renderWatchlist();
+    announceWatch(checked ? `Ticked product ${entry.tpnc} as found in store.` : `Removed the found tick for product ${entry.tpnc}.`);
+  }
+
+  function watchlistChangesSince(visitMs) {
+    const out = [];
+    state.watchlist.forEach((entry) => {
+      const item = reconstructHistory(entry.tpnc);
+      const points = item.points.filter((point) => Number.isFinite(Date.parse(point.at)));
+      if (points.length < 2) return;
+      let before = null;
+      let hasAfter = false;
+      points.forEach((point) => {
+        const ms = Date.parse(point.at);
+        if (ms <= visitMs + 999) before = point;
+        else hasAfter = true;
+      });
+      if (!before || !hasAfter) return;
+      const after = points[points.length - 1];
+      const bits = [];
+      if (before.price !== null && before.price !== undefined && after.price !== null && after.price !== undefined && Math.abs(after.price - before.price) > 0.004) {
+        bits.push(after.price < before.price ? `price down ${formatMoney(before.price - after.price)} to ${formatMoney(after.price)}` : `price up ${formatMoney(after.price - before.price)} to ${formatMoney(after.price)}`);
+      }
+      if (before.stock_status && after.stock_status && before.stock_status !== after.stock_status) {
+        bits.push(`stock ${before.stock_status} → ${after.stock_status}`);
+      }
+      if (bits.length) {
+        const name = item.meta && item.meta[0] ? item.meta[0] : `TPNC ${entry.tpnc}`;
+        out.push(`${name}: ${bits.join("; ")}`);
+      }
+    });
+    return out;
+  }
+
+  function renderVisitSummary() {
+    const box = $("visit-summary");
+    const text = $("visit-text");
+    const dropsBtn = $("visit-drops");
+    if (!box || !text) return;
+    const lastVisit = state.lastVisit;
+    if (!lastVisit || !Number.isFinite(Date.parse(lastVisit.at)) || state.storageUnavailable) {
+      box.hidden = true;
+      if (dropsBtn) dropsBtn.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const history = manifestHistory();
+    if (dropsBtn) dropsBtn.hidden = !(history && history.latest_recorded_at);
+    const visitMs = Date.parse(lastVisit.at);
+    const visitLabel = formatTimestamp(lastVisit.at);
+    const loaded = Boolean(history) && historyMonths().every((month) => historyMonthData(month.id));
+    if (!history || !loaded) {
+      text.textContent = `Last visit: ${visitLabel}. Loading saved scans to check what changed since then…`;
+      if (!state.visitLoading && history && historyMonths().length) {
+        state.visitLoading = true;
+        ensurePriceChecks().then(() => {
+          state.visitLoading = false;
+          renderVisitSummary();
+        });
+      }
+      return;
+    }
+    let newScans = 0;
+    historyMonths().forEach((month) => {
+      const data = historyMonthData(month.id);
+      (Array.isArray(data && data.scans) ? data.scans : []).forEach((scan) => {
+        const at = Date.parse(scan.at);
+        if (Number.isFinite(at) && at > visitMs + 999) newScans += 1;
+      });
+    });
+    let newDrops = 0;
+    const latestMs = Date.parse(history.latest_recorded_at || "");
+    if (Number.isFinite(latestMs) && visitMs < latestMs - 999) {
+      newDrops = computeWindowDrops("visit").rows.length;
+    }
+    const watched = state.watchlist.length ? watchlistChangesSince(visitMs) : [];
+    const parts = [`Last visit: ${visitLabel}.`];
+    parts.push(newScans ? `${formatNumber(newScans)} new saved scan(s) since then.` : "No new saved scans since then.");
+    if (newScans) parts.push(newDrops ? `${formatNumber(newDrops)} product(s) dropped in price since then.` : "No product dropped in price since then.");
+    if (!state.watchlist.length) parts.push("Your watchlist is empty.");
+    else if (watched.length) parts.push(`Watchlist: ${watched.slice(0, 3).join(" | ")}${watched.length > 3 ? ` (+${formatNumber(watched.length - 3)} more)` : ""}.`);
+    else parts.push("No watched item changed price or stock since then.");
+    text.textContent = parts.join(" ");
+  }
+
   function manifestHistory() {
     return (state.store && state.store.history) || null;
   }
@@ -1011,41 +1639,40 @@
     return (storeHistory && storeHistory[monthId]) || null;
   }
 
+  function loadHistoryMonth(month) {
+    return new Promise((resolve, reject) => {
+      if (historyMonthData(month.id)) {
+        resolve(month.id);
+        return;
+      }
+      const existing = document.querySelector(`script[data-history-month="${String(month.id).replace(/"/g, "")}"]`);
+      if (existing) {
+        existing.addEventListener("load", () => resolve(month.id), { once: true });
+        existing.addEventListener("error", () => reject(new Error(`Could not load ${month.script}.`)), { once: true });
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = month.script;
+      script.async = true;
+      script.dataset.historyMonth = month.id;
+      script.addEventListener(
+        "load",
+        () => {
+          if (historyMonthData(month.id)) resolve(month.id);
+          else reject(new Error(`History file ${month.script} loaded without month ${month.id}.`));
+        },
+        { once: true }
+      );
+      script.addEventListener("error", () => reject(new Error(`Could not load ${month.script}.`)), { once: true });
+      document.head.appendChild(script);
+    });
+  }
+
   function loadHistoryMonths() {
     const months = historyMonths();
     if (!months.length) return Promise.resolve(false);
     if (state.historyPromise) return state.historyPromise;
-    state.historyPromise = Promise.all(
-      months.map(
-        (month) =>
-          new Promise((resolve, reject) => {
-            if (historyMonthData(month.id)) {
-              resolve(month.id);
-              return;
-            }
-            const existing = document.querySelector(`script[data-history-month="${String(month.id).replace(/"/g, "")}"]`);
-            if (existing) {
-              existing.addEventListener("load", () => resolve(month.id), { once: true });
-              existing.addEventListener("error", () => reject(new Error(`Could not load ${month.script}.`)), { once: true });
-              return;
-            }
-            const script = document.createElement("script");
-            script.src = month.script;
-            script.async = true;
-            script.dataset.historyMonth = month.id;
-            script.addEventListener(
-              "load",
-              () => {
-                if (historyMonthData(month.id)) resolve(month.id);
-                else reject(new Error(`History file ${month.script} loaded without month ${month.id}.`));
-              },
-              { once: true }
-            );
-            script.addEventListener("error", () => reject(new Error(`Could not load ${month.script}.`)), { once: true });
-            document.head.appendChild(script);
-          })
-      )
-    )
+    state.historyPromise = Promise.all(months.map((month) => loadHistoryMonth(month)))
       .then(() => true)
       .catch((error) => {
         state.historyPromise = null;
@@ -1169,7 +1796,9 @@
     const history = manifestHistory();
     const latestFull = history && history.latest_full_scan;
     if (!latestFull) return Promise.resolve([]);
-    state.allProductsPromise = loadHistoryMonths()
+    const latestMonth = historyMonths().find((month) => month.id === latestFull.month);
+    const monthLoad = latestMonth ? loadHistoryMonth(latestMonth) : loadHistoryMonths();
+    state.allProductsPromise = monthLoad
       .then(() => {
         const monthData = historyMonthData(latestFull.month);
         const rows = [];
@@ -1196,10 +1825,17 @@
     const pct = `${drop ? "−" : "+"}${Math.abs(Number(row.percent) || 0).toFixed(1)}%`;
     const size = row.size ? ` · ${escapeHtml(row.size)}` : "";
     const category = row.category_path ? ` · ${escapeHtml(row.category_path)}` : "";
+    const check = priceCheckFor(row.tpnc);
+    const flag =
+      check && check.atLow
+        ? `<span class="mover__flag" title="${escapeHtml(priceCheckTitle(check))}">Lowest saved price</span>`
+        : check && check.belowHigh > 0.004
+        ? `<span class="mover__flag mover__flag--soft">↓ ${escapeHtml(formatMoney(check.belowHigh))} from saved high</span>`
+        : "";
     return `<button type="button" class="mover" data-history-tpnc="${escapeHtml(row.tpnc)}" title="Open saved price history">
       <span class="mover__top"><span class="mover__name">${escapeHtml(row.name || `TPNC ${row.tpnc}`)}</span><span class="mover__badge ${drop ? "is-drop" : "is-rise"}">${badge} · ${pct}</span></span>
       <span class="mover__meta">TPNC ${escapeHtml(row.tpnc)}${size}${category}</span>
-      <span class="mover__prices">${formatMoney(row.from_price)} → <strong>${formatMoney(row.to_price)}</strong> <span class="mover__when">${escapeHtml(formatShortDate(row.from_at))} → ${escapeHtml(formatShortDate(row.to_at))}</span></span>
+      <span class="mover__prices">${formatMoney(row.from_price)} → <strong>${formatMoney(row.to_price)}</strong> <span class="mover__when">${escapeHtml(formatShortDate(row.from_at))} → ${escapeHtml(formatShortDate(row.to_at))}</span>${flag}</span>
     </button>`;
   }
 
@@ -1217,31 +1853,315 @@
     container.innerHTML = rows.map(moverHtml).join("");
   }
 
-  const MOVER_LIMIT = 20;
+  function loadDropsFile() {
+    if (state.drops.fileData !== undefined) return Promise.resolve(state.drops.fileData);
+    if (state.drops.filePromise) return state.drops.filePromise;
+    const history = manifestHistory();
+    const file = history && history.drops_file;
+    if (!file) {
+      state.drops.fileData = null;
+      return Promise.resolve(null);
+    }
+    state.drops.filePromise = new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = file;
+      script.async = true;
+      script.dataset.dropsFile = "1";
+      const finish = (data) => {
+        state.drops.fileData = data || null;
+        resolve(state.drops.fileData);
+      };
+      script.addEventListener("load", () => {
+        const storeData = window.TESCO_TRACKER_DROPS && state.store ? window.TESCO_TRACKER_DROPS[state.store.key] : null;
+        finish(storeData && Array.isArray(storeData.drops) ? storeData : null);
+      });
+      script.addEventListener("error", () => finish(null));
+      document.head.appendChild(script);
+    });
+    return state.drops.filePromise;
+  }
+
+  // Price drops for the latest two saved scans per product, or since a cutoff time.
+  function computeWindowDrops(win) {
+    if (state.drops.windowCache.has(win)) return state.drops.windowCache.get(win);
+    const history = manifestHistory();
+    const latestAt = history ? history.latest_recorded_at : "";
+    const latestMs = Date.parse(latestAt);
+    let cutoffAt = "";
+    let cutoffMs = NaN;
+    if (win === "first") {
+      cutoffAt = history.first_recorded_at || "";
+      cutoffMs = Date.parse(cutoffAt);
+    } else if (win === "visit") {
+      cutoffAt = state.lastVisit ? state.lastVisit.at : "";
+      cutoffMs = Date.parse(cutoffAt);
+    } else if (win === "7d" || win === "30d") {
+      const days = win === "7d" ? 7 : 30;
+      cutoffAt = Number.isFinite(latestMs) ? new Date(latestMs - days * 86400000).toISOString() : "";
+      cutoffMs = Date.parse(cutoffAt);
+    }
+    const result = { rows: [], cutoffAt, coveredFrom: history ? history.first_recorded_at || "" : "", empty: "" };
+    const cache = (value) => {
+      state.drops.windowCache.set(win, value);
+      return value;
+    };
+    if (!history || !Number.isFinite(latestMs)) return cache({ ...result, empty: "no-history" });
+    if (win === "visit") {
+      if (!Number.isFinite(cutoffMs)) return cache({ ...result, empty: "no-visit" });
+      if (cutoffMs >= latestMs - 999) return cache({ ...result, empty: "no-new-scan" });
+    }
+
+    const pointsByTpnc = new Map();
+    const metaByTpnc = new Map();
+    historyMonths().forEach((month) => {
+      const data = historyMonthData(month.id);
+      if (!data || !data.series) return;
+      const scans = Array.isArray(data.scans) ? data.scans : [];
+      const catalog = data.catalog || {};
+      Object.keys(data.series).forEach((tpnc) => {
+        const series = data.series[tpnc];
+        if (!series) return;
+        if (catalog[tpnc]) metaByTpnc.set(tpnc, catalog[tpnc]);
+        const scansSeen = expandRanges(series.seen).sort((a, b) => a - b);
+        const events = (series.events || []).slice().sort((a, b) => Number(a[0]) - Number(b[0]));
+        let eventPos = 0;
+        let current = null;
+        let points = pointsByTpnc.get(tpnc);
+        for (const scanIndex of scansSeen) {
+          while (eventPos < events.length && Number(events[eventPos][0]) <= scanIndex) {
+            current = events[eventPos];
+            eventPos += 1;
+          }
+          const scan = scans[scanIndex];
+          const price = current ? numberOrNull(current[1]) : null;
+          if (!scan || price === null) continue;
+          if (!points) {
+            points = [];
+            pointsByTpnc.set(tpnc, points);
+          }
+          points.push({ at: scan.at || "", price, stock_status: historyStockStatus(current[3]) });
+        }
+      });
+    });
+
+    const rows = [];
+    pointsByTpnc.forEach((rawPoints, tpnc) => {
+      const points = rawPoints.slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+      if (points.length < 2) return;
+      const last = points[points.length - 1];
+      const lastMs = Date.parse(last.at);
+      if (!Number.isFinite(lastMs) || lastMs < latestMs - 999) return;
+      let ref = null;
+      if (win === "latest") {
+        ref = points[points.length - 2];
+      } else if (win === "first") {
+        ref = points[0];
+      } else if (win === "visit") {
+        for (const point of points) {
+          if (point === last) break;
+          if (Date.parse(point.at) <= cutoffMs + 999) ref = point;
+          else break;
+        }
+      } else {
+        for (const point of points) {
+          if (point === last) break;
+          if (Date.parse(point.at) <= cutoffMs + 999) ref = point;
+          else break;
+        }
+        if (!ref) ref = points[0];
+      }
+      if (!ref || ref === last) return;
+      const change = Math.round((last.price - ref.price) * 100) / 100;
+      if (change >= -0.004 || ref.price <= 0) return;
+      const meta = metaByTpnc.get(tpnc) || ["", "", "", "", ""];
+      rows.push({
+        tpnc,
+        name: meta[0] || `TPNC ${tpnc}`,
+        category_path: meta[1] || "",
+        size: meta[2] || "",
+        unit_of_measure: meta[3] || meta[2] || "",
+        brand: meta[4] || "",
+        from_price: Math.round(ref.price * 100) / 100,
+        to_price: Math.round(last.price * 100) / 100,
+        change,
+        percent: Math.round((change / ref.price) * 1000) / 10,
+        from_at: ref.at,
+        to_at: last.at,
+        current_price: Math.round(last.price * 100) / 100,
+        stock_status: last.stock_status,
+        scan_count: points.length,
+      });
+    });
+    rows.sort((a, b) => a.change - b.change || String(a.tpnc).localeCompare(String(b.tpnc)));
+    return cache({ ...result, rows });
+  }
+
+  function syncDropsControls(rows) {
+    const winSel = $("drops-window");
+    if (winSel) {
+      const wantsVisit = Boolean(state.lastVisit && state.lastVisit.at);
+      const visitOption = Array.from(winSel.options).find((option) => option.value === "visit");
+      if (wantsVisit && !visitOption) winSel.add(new Option("Since your last visit", "visit"));
+      if (!wantsVisit && visitOption) visitOption.remove();
+      if (!Array.from(winSel.options).some((option) => option.value === state.drops.window)) state.drops.window = "latest";
+      winSel.value = state.drops.window;
+    }
+    const catSel = $("drops-category");
+    if (catSel) {
+      const counts = new Map();
+      rows.forEach((row) => {
+        const name = allCategory(row);
+        counts.set(name, (counts.get(name) || 0) + 1);
+      });
+      catSel.replaceChildren();
+      catSel.add(new Option(`All categories (${formatNumber(rows.length)})`, "all"));
+      Array.from(counts.keys())
+        .sort((a, b) => a.localeCompare(b))
+        .forEach((name) => catSel.add(new Option(`${name} (${formatNumber(counts.get(name))})`, name)));
+      if (!Array.from(catSel.options).some((option) => option.value === state.drops.category)) state.drops.category = "all";
+      catSel.value = state.drops.category;
+    }
+    const stockBox = $("drops-instock");
+    if (stockBox) stockBox.checked = Boolean(state.drops.inStockOnly);
+  }
+
+  function dropsNoteText(win, shown, total, capped) {
+    const history = manifestHistory();
+    if (win === "latest") {
+      let text = "Products whose price fell between the latest saved scan and the saved scan before it. Biggest drop first.";
+      if (capped) text += " The 20 biggest drops are listed. Use the button to load every drop from the saved price history.";
+      else if (total) text += ` ${formatNumber(total)} drop(s) saved. Biggest drop first.`;
+      return text;
+    }
+    if (win === "first") {
+      return `Products whose price now is lower than the first saved price for that product, from ${formatTimestamp(history.first_recorded_at)}. Biggest drop first.`;
+    }
+    if (win === "visit") {
+      return `Products whose price now is lower than the latest saved price at or before your last visit. Biggest drop first.`;
+    }
+    const days = win === "7d" ? 7 : 30;
+    const cutoffAt = new Date(Date.parse(history.latest_recorded_at) - days * 86400000).toISOString();
+    let text = `Products whose price now is lower than the latest saved price at or before ${formatTimestamp(cutoffAt)}. `;
+    if (Date.parse(cutoffAt) <= Date.parse(history.first_recorded_at)) {
+      text += `Saved scans start ${formatTimestamp(history.first_recorded_at)}, so this window covers all saved scans. `;
+    }
+    return text + "Biggest drop first.";
+  }
 
   function renderDropsView() {
     const list = $("drops-list");
     if (!list) return;
     const history = manifestHistory();
-    const rows = history && Array.isArray(history.top_drops) ? history.top_drops : [];
+    const win = state.drops.window;
     const meta = $("drops-meta");
+    const note = $("drops-note");
+    const count = $("drops-count");
+    const loadAllBtn = $("drops-load-all");
+    const windowLabel = DROPS_WINDOW_LABELS[win] || DROPS_WINDOW_LABELS.latest;
     if (meta) {
       meta.textContent = history && history.scan_count
-        ? `${formatNumber(history.scan_count)} saved scan(s) · latest saved scan ${formatTimestamp(history.latest_recorded_at)}`
+        ? `${formatNumber(history.scan_count)} saved scan(s) · latest saved scan ${formatTimestamp(history.latest_recorded_at)} · ${windowLabel}`
         : "No saved scans yet";
     }
-    const note = $("drops-note");
-    if (note) {
-      let text = "Only products whose price fell between the latest saved scan and the saved scan before it. Biggest drop first.";
-      if (rows.length >= MOVER_LIMIT) text += ` The ${MOVER_LIMIT} biggest drops are listed.`;
-      note.textContent = text;
-    }
-    if (!rows.length) {
-      list.innerHTML =
-        '<p class="history-empty drops-empty"><strong>No price drops have been recorded yet.</strong> A drop needs two saved scans with different prices for the same product. The next saved scans can add the first drop.</p>';
+    if (!history) {
+      syncDropsControls([]);
+      if (note) note.textContent = "No saved price history yet.";
+      if (count) count.textContent = "";
+      if (loadAllBtn) loadAllBtn.hidden = true;
+      list.innerHTML = '<p class="history-empty drops-empty"><strong>No price drops have been recorded yet.</strong> A drop needs two saved scans with different prices for the same product. The next saved scans can add the first drop.</p>';
       return;
     }
-    list.innerHTML = rows.map(moverHtml).join("");
+
+    state.drops.error = "";
+    let allRows = [];
+    let capped = false;
+    let specialEmpty = "";
+    let needsFile = win === "latest" && !state.drops.loadAll;
+
+    if (needsFile && state.drops.fileData === undefined) {
+      if (note) note.textContent = "Loading saved price drops… Biggest drop first.";
+      if (count) count.textContent = "";
+      if (loadAllBtn) loadAllBtn.hidden = true;
+      syncDropsControls(Array.isArray(history.top_drops) ? history.top_drops : []);
+      list.innerHTML = '<p class="history-empty drops-empty">Loading saved price drops…</p>';
+      loadDropsFile().then(() => renderDropsView());
+      return;
+    }
+
+    if (needsFile && state.drops.fileData) {
+      allRows = state.drops.fileData.drops;
+    } else if (win === "latest" && !state.drops.loadAll) {
+      allRows = Array.isArray(history.top_drops) ? history.top_drops : [];
+      capped = allRows.length >= 20;
+    } else {
+      if (!state.historyPromise && !historyMonths().every((month) => historyMonthData(month.id))) {
+        if (!state.drops.loading) {
+          state.drops.loading = true;
+          if (note) note.textContent = "Loading saved price history for this time window…";
+          if (count) count.textContent = "";
+          if (loadAllBtn) loadAllBtn.hidden = true;
+          syncDropsControls([]);
+          list.innerHTML = '<p class="history-empty drops-empty">Loading saved price history…</p>';
+          loadHistoryMonths()
+            .then(() => {
+              state.drops.loading = false;
+              ensurePriceChecks();
+              renderDropsView();
+            })
+            .catch((error) => {
+              state.drops.loading = false;
+              state.drops.error = error.message || "Could not load the saved price history.";
+              renderDropsView();
+            });
+        }
+        return;
+      }
+      const computed = computeWindowDrops(win);
+      allRows = computed.rows;
+      specialEmpty = computed.empty || "";
+      if (!state.priceChecks) {
+        ensurePriceChecks().then((checks) => {
+          if (checks && state.mode === "drops") renderDropsView();
+        });
+      }
+    }
+
+    syncDropsControls(allRows);
+    if (loadAllBtn) loadAllBtn.hidden = !(win === "latest" && capped && !state.drops.loadAll);
+    if (note) note.textContent = dropsNoteText(win, 0, allRows.length, capped);
+
+    const shown = allRows.filter((row) => {
+      if (state.drops.category !== "all" && allCategory(row) !== state.drops.category) return false;
+      if (state.drops.inStockOnly && String(row.stock_status || "").toUpperCase() !== "IN_STOCK") return false;
+      return true;
+    });
+    const filtered = state.drops.category !== "all" || state.drops.inStockOnly;
+    if (count) {
+      if (!allRows.length) count.textContent = "";
+      else if (filtered) count.textContent = `Showing ${formatNumber(shown.length)} of ${formatNumber(allRows.length)} drop(s). Click a product for its saved price history.`;
+      else count.textContent = `${formatNumber(shown.length)} drop(s). Click a product for its saved price history.`;
+    }
+
+    if (state.drops.error) {
+      list.innerHTML = `<p class="history-empty drops-empty"><strong>Could not load the saved price history.</strong> ${escapeHtml(state.drops.error)}</p>`;
+      return;
+    }
+    if (!allRows.length) {
+      if (specialEmpty === "no-new-scan") {
+        list.innerHTML = '<p class="history-empty drops-empty"><strong>No saved scan is newer than your last visit yet.</strong> The next saved scan can add price drops since then.</p>';
+      } else if (specialEmpty === "no-visit") {
+        list.innerHTML = '<p class="history-empty drops-empty"><strong>No earlier visit time is saved in this browser.</strong> Open the page once, then come back after a new saved scan.</p>';
+      } else {
+        list.innerHTML =
+          '<p class="history-empty drops-empty"><strong>No price drops have been recorded yet.</strong> A drop needs two saved scans with different prices for the same product. The next saved scans can add the first drop.</p>';
+      }
+      return;
+    }
+    if (!shown.length) {
+      list.innerHTML = '<p class="history-empty drops-empty">No drops match these filters. Change the category or online stock filter.</p>';
+      return;
+    }
+    list.innerHTML = shown.map(moverHtml).join("");
   }
 
   function allCategory(row) {
@@ -1270,6 +2190,18 @@
     }
   }
 
+  function priceCheckFlagHtml(tpnc) {
+    const check = priceCheckFor(tpnc);
+    if (!check) return "";
+    if (check.atLow) {
+      return `<span class="history-result__flag" title="${escapeHtml(priceCheckTitle(check))}">Lowest saved price</span>`;
+    }
+    if (check.belowHigh > 0.004) {
+      return `<span class="history-result__flag history-result__flag--soft">↓ ${escapeHtml(formatMoney(check.belowHigh))} from saved high</span>`;
+    }
+    return "";
+  }
+
   function allProductRowHtml(row) {
     const unit =
       row.unit_price !== null && row.unit_price !== undefined
@@ -1278,7 +2210,7 @@
     return `<button type="button" class="history-result" data-history-tpnc="${escapeHtml(row.tpnc)}">
       <span class="history-result__main"><strong>${escapeHtml(row.name)}</strong><span>TPNC ${escapeHtml(row.tpnc)}${row.size ? ` · ${escapeHtml(row.size)}` : ""}${row.brand ? ` · ${escapeHtml(row.brand)}` : ""}</span></span>
       <span class="history-result__meta">${escapeHtml(row.category_path || "No category")}<span>${stockChip(row.stock_status, row.stock_quantity)}</span></span>
-      <span class="history-result__price"><strong>${formatMoney(row.price)}</strong><span>${unit}</span></span>
+      <span class="history-result__price"><strong>${formatMoney(row.price)}</strong><span>${unit}</span>${priceCheckFlagHtml(row.tpnc)}</span>
     </button>`;
   }
 
@@ -1372,6 +2304,9 @@
   function setMode(mode, options = {}) {
     const next = mode === "all" || mode === "drops" ? mode : "rtc";
     state.mode = next;
+    hideShareBox("all-share-box");
+    hideShareBox("drops-share-box");
+    hideShareBox("snapshot-share-box");
     document.querySelectorAll("[data-entry]").forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.entry === next));
     });
@@ -1443,7 +2378,7 @@
         return `<button type="button" class="history-result" data-history-tpnc="${escapeHtml(row.tpnc)}">
           <span class="history-result__main"><strong>${escapeHtml(row.name)}</strong><span>TPNC ${escapeHtml(row.tpnc)}${row.size ? ` · ${escapeHtml(row.size)}` : ""}${row.brand ? ` · ${escapeHtml(row.brand)}` : ""}</span></span>
           <span class="history-result__meta">${escapeHtml(row.category_path || "No category")}<span>${stockChip(row.stock_status, row.stock_quantity)}</span></span>
-          <span class="history-result__price"><strong>${formatMoney(row.price)}</strong><span>${unit}</span></span>
+          <span class="history-result__price"><strong>${formatMoney(row.price)}</strong><span>${unit}</span>${priceCheckFlagHtml(row.tpnc)}</span>
         </button>`;
       })
       .join("");
@@ -1617,6 +2552,8 @@
     const content = $("history-content");
     modal.hidden = false;
     document.body.classList.add("modal-open");
+    state.historyTpnc = TpncString(tpnc);
+    hideShareBox("history-share-box");
     const panel = modal.querySelector(".history-modal__panel");
     if (panel) panel.focus();
     title.textContent = "Loading price history…";
@@ -1625,6 +2562,10 @@
     try {
       const loaded = await loadHistoryMonths();
       if (!loaded) throw new Error("No saved price history is in the manifest yet.");
+      if (!state.priceChecks) {
+        buildPriceChecks();
+        refreshAfterPriceChecks();
+      }
       renderProductHistory(reconstructHistory(tpnc));
     } catch (error) {
       title.textContent = `TPNC ${tpnc}`;
@@ -1682,6 +2623,9 @@
       renderCategoryOptions();
       renderProducts();
       renderWatchlist();
+      renderScanHealth();
+      renderVisitSummary();
+      schedulePriceChecks();
     } catch (error) {
       console.error("Snapshot load failed:", error);
       showError(`Could not load this snapshot. ${error.message || "Check that data/site/manifest.js and the snapshot files exist."}`);
@@ -1696,16 +2640,190 @@
     }
   }
 
+  function readHash() {
+    const raw = String(window.location.hash || "").replace(/^#/, "");
+    if (!raw) return { base: "rtc", params: new URLSearchParams() };
+    const queryIndex = raw.indexOf("?");
+    const base = queryIndex >= 0 ? raw.slice(0, queryIndex) : raw;
+    const params = new URLSearchParams(queryIndex >= 0 ? raw.slice(queryIndex + 1) : "");
+    return { base, params };
+  }
+
+  function applyAllParams(params) {
+    state.all.query = params.get("q") || "";
+    state.all.category = params.get("cat") || "all";
+    const stock = params.get("stock") || "all";
+    state.all.stock = ALL_STOCKS.includes(stock) ? stock : "all";
+    const sort = params.get("sort") || "name";
+    state.all.sort = ALL_SORTS.includes(sort) ? sort : "name";
+    state.all.limit = 100;
+    const search = $("all-search");
+    if (search) search.value = state.all.query;
+    const cat = $("all-category");
+    if (cat && Array.from(cat.options).some((option) => option.value === state.all.category)) cat.value = state.all.category;
+    const stockSel = $("all-stock");
+    if (stockSel) stockSel.value = state.all.stock;
+    const sortSel = $("all-sort");
+    if (sortSel) sortSel.value = state.all.sort;
+  }
+
+  function applyDropsParams(params) {
+    const win = params.get("window") || "latest";
+    state.drops.window = Object.prototype.hasOwnProperty.call(DROPS_WINDOW_LABELS, win) ? win : "latest";
+    state.drops.category = params.get("cat") || "all";
+    state.drops.inStockOnly = params.get("stock") === "in" || params.get("stock") === "1";
+    state.drops.loadAll = false;
+  }
+
   function bindEvents() {
     document.querySelectorAll("[data-entry]").forEach((button) => {
       button.addEventListener("click", () => setMode(button.dataset.entry));
     });
 
     window.addEventListener("hashchange", () => {
-      const hash = String(window.location.hash || "").replace(/^#/, "");
-      if (hash !== "all" && hash !== "drops" && hash !== "rtc" && hash !== "") return;
-      const next = hash || "rtc";
-      if (next !== state.mode) setMode(next, { fromHash: true });
+      const { base, params } = readHash();
+      if (!["", "rtc", "all", "drops", "product"].includes(base)) return;
+      if (base === "product") {
+        const tpnc = params.get("tpnc") || "";
+        if (isValidTpnc(tpnc)) openProductHistory(tpnc);
+        return;
+      }
+      const hasParams = Array.from(params.keys()).length > 0;
+      if (base === "all") {
+        // A plain #all hash written by setMode must not reset the current filters.
+        if (state.mode === "all" && !hasParams) return;
+        applyAllParams(params);
+        setMode("all", { fromHash: true });
+        return;
+      }
+      if (base === "drops") {
+        if (state.mode === "drops" && !hasParams) return;
+        applyDropsParams(params);
+        setMode("drops", { fromHash: true });
+        return;
+      }
+      if (state.mode === "rtc" && !hasParams) return;
+      if (base === "rtc") {
+        const snapId = params.get("snap");
+        if (snapId) {
+          const index = state.snapshots.findIndex((snapshot) => snapshot.id === snapId);
+          if (index >= 0) loadSnapshot(index);
+        }
+      }
+      if (state.mode !== "rtc" || base === "rtc") setMode("rtc", { fromHash: true });
+    });
+
+    $("drops-window").addEventListener("change", (event) => {
+      state.drops.window = event.target.value;
+      renderDropsView();
+    });
+
+    $("drops-category").addEventListener("change", (event) => {
+      state.drops.category = event.target.value;
+      renderDropsView();
+    });
+
+    $("drops-instock").addEventListener("change", (event) => {
+      state.drops.inStockOnly = event.target.checked;
+      renderDropsView();
+    });
+
+    $("drops-load-all").addEventListener("click", () => {
+      state.drops.loadAll = true;
+      renderDropsView();
+    });
+
+    $("drops-share").addEventListener("click", () => {
+      const url = buildShareUrl("drops", {
+        window: state.drops.window !== "latest" ? state.drops.window : "",
+        cat: state.drops.category !== "all" ? state.drops.category : "",
+        stock: state.drops.inStockOnly ? "in" : "",
+      });
+      showShareBox("drops-share-box", url, "Link to these drops");
+    });
+
+    $("all-share").addEventListener("click", () => {
+      const url = buildShareUrl("all", {
+        q: state.all.query.trim(),
+        cat: state.all.category !== "all" ? state.all.category : "",
+        stock: state.all.stock !== "all" ? state.all.stock : "",
+        sort: state.all.sort !== "name" ? state.all.sort : "",
+      });
+      showShareBox("all-share-box", url, "Link to this product list");
+    });
+
+    $("snapshot-share").addEventListener("click", () => {
+      const snap = state.snapshotMeta || state.snapshots[state.snapshots.length - 1];
+      const url = buildShareUrl("rtc", { snap: snap ? snap.id : "" });
+      showShareBox("snapshot-share-box", url, "Link to this saved scan");
+    });
+
+    $("history-share").addEventListener("click", () => {
+      if (!state.historyTpnc) return;
+      const url = buildShareUrl("product", { tpnc: state.historyTpnc });
+      showShareBox("history-share-box", url, "Link to this product's saved price history");
+    });
+
+    $("group-select").addEventListener("change", (event) => {
+      state.group = ["none", "aisle", "shelf"].includes(event.target.value) ? event.target.value : "none";
+      renderProducts();
+    });
+
+    $("visit-drops").addEventListener("click", () => {
+      state.drops.window = "visit";
+      state.drops.category = "all";
+      state.drops.inStockOnly = false;
+      state.drops.loadAll = false;
+      setMode("drops");
+    });
+
+    $("store-mode-btn").addEventListener("click", () => {
+      state.storeMode = !state.storeMode;
+      writeStorage(STORE_MODE_KEY, JSON.stringify(state.storeMode));
+      renderWatchlist();
+      announceWatch(state.storeMode ? "Store trip started. Tick items as you find them." : "Store trip ended. Ticks are kept for next time.");
+    });
+
+    $("watch-copy-code").addEventListener("click", () => {
+      const box = $("watch-export");
+      const text = box ? box.value : "";
+      if (!text) {
+        setWatchToolsStatus("Star an item first, then copy the backup code.");
+        return;
+      }
+      const done = (message) => setWatchToolsStatus(message);
+      const fallback = () => {
+        if (box) {
+          box.focus();
+          box.select();
+        }
+        done("Copy the selected code (Ctrl+C, or long-press on a phone, then Copy).");
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => done("Backup code copied."), fallback);
+      else fallback();
+    });
+
+    $("watch-share-link").addEventListener("click", () => {
+      if (!state.watchlist.length) {
+        setWatchToolsStatus("Star an item first, then make a share link.");
+        return;
+      }
+      const url = watchShareUrl();
+      const input = $("watch-share-url");
+      const label = $("watch-share-url-label");
+      if (input) {
+        input.value = url;
+        input.hidden = false;
+        input.focus();
+        input.select();
+      }
+      if (label) label.hidden = false;
+      setWatchToolsStatus("Share link ready. Copy the link below and send it. The other person chooses whether to add the items.");
+    });
+
+    $("watch-import-btn").addEventListener("click", () => {
+      const area = $("watch-import");
+      if (importWatchText(area ? area.value : "") && area) area.value = "";
     });
 
     let allSearchTimer = null;
@@ -1841,6 +2959,43 @@
         closeHistoryModal();
         return;
       }
+      const copyButton = event.target.closest("[data-copy-target]");
+      if (copyButton) {
+        copyInputText(copyButton.dataset.copyTarget);
+        return;
+      }
+      const linkAdd = event.target.closest("[data-watch-link-add]");
+      if (linkAdd) {
+        const box = $("watch-link-offer");
+        const code = box ? box.dataset.watchCode || "" : "";
+        if (code) importWatchText(code);
+        if (box) {
+          box.hidden = true;
+          box.innerHTML = "";
+        }
+        clearWatchParam();
+        return;
+      }
+      const linkIgnore = event.target.closest("[data-watch-link-ignore]");
+      if (linkIgnore) {
+        const box = $("watch-link-offer");
+        if (box) {
+          box.hidden = true;
+          box.innerHTML = "";
+        }
+        clearWatchParam();
+        return;
+      }
+      const resetTicks = event.target.closest("[data-store-reset]");
+      if (resetTicks) {
+        state.watchlist.forEach((entry) => {
+          entry.found = false;
+        });
+        saveWatchlist();
+        renderWatchlist();
+        announceWatch("Cleared all store trip ticks.");
+        return;
+      }
       const historyButton = event.target.closest("[data-history-tpnc]");
       if (historyButton) {
         openProductHistory(historyButton.dataset.historyTpnc);
@@ -1861,6 +3016,12 @@
       }
       const button = event.target.closest("[data-watch-tpnc]");
       if (button) toggleWatch(button.dataset.watchTpnc);
+    });
+
+    document.addEventListener("change", (event) => {
+      const tick = event.target.closest("[data-found-tpnc]");
+      if (!tick) return;
+      toggleFound(tick.dataset.foundTpnc, tick.checked);
     });
 
     document.addEventListener("keydown", (event) => {
@@ -1906,20 +3067,40 @@
     state.store = store;
     state.snapshots = Array.isArray(store.snapshots) ? store.snapshots : [];
     state.watchlist = loadWatchlist();
+    state.storeMode = readStorageJson(STORE_MODE_KEY) === true;
+    state.lastVisit = loadLastVisit();
+    saveLastVisit(new Date().toISOString());
     populateSnapshotSelect();
     bindEvents();
     renderHistorySection();
-    const initialHash = String(window.location.hash || "").replace(/^#/, "");
-    if (initialHash === "all" || initialHash === "drops") {
-      setMode(initialHash, { fromHash: true, skipScroll: true });
+
+    const hashInfo = readHash();
+    let initialIndex = state.snapshots.length - 1;
+    const snapId = hashInfo.params.get("snap");
+    if (snapId) {
+      const foundIndex = state.snapshots.findIndex((snapshot) => snapshot.id === snapId);
+      if (foundIndex >= 0) initialIndex = foundIndex;
     }
+    if (hashInfo.base === "all") applyAllParams(hashInfo.params);
+    else if (hashInfo.base === "drops") applyDropsParams(hashInfo.params);
+    if (hashInfo.base === "all" || hashInfo.base === "drops") {
+      setMode(hashInfo.base, { fromHash: true, skipScroll: true });
+    }
+    maybeOfferWatchLink();
+    const pendingProduct = hashInfo.base === "product" ? hashInfo.params.get("tpnc") || "" : "";
+
     if (state.snapshots.length) {
-      loadSnapshot(state.snapshots.length - 1);
+      loadSnapshot(initialIndex).then(() => {
+        if (pendingProduct && isValidTpnc(pendingProduct)) openProductHistory(pendingProduct);
+      });
     } else {
       $("snapshot-time").textContent = "No Reduced to Clear snapshot yet";
       $("product-table").hidden = true;
       $("empty-state").hidden = false;
       $("empty-state").textContent = "No Reduced to Clear snapshot has been saved yet. Store price history is still available above.";
+      renderScanHealth();
+      renderVisitSummary();
+      schedulePriceChecks();
     }
   }
 
