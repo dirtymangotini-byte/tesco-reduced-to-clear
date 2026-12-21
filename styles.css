@@ -271,6 +271,7 @@ button {
 
 .entry__rtc {
   align-self: center;
+  min-height: 44px;
   padding: 10px 14px;
   background: transparent;
   border: 1.5px solid var(--ink);
@@ -2093,5 +2094,15 @@ body.modal-open {
 
   .history-scan-list li {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (max-width: 520px) {
+  .filters--view {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .filters--view .field--search {
+    grid-column: auto;
   }
 }
