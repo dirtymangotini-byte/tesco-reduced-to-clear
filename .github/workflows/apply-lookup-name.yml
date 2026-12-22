@@ -19,14 +19,12 @@ jobs:
           echo '3a73b63e4da715424da81a343c8c7dae13d6bebcf7f2a0e5e578304512e9f2d3  /tmp/bundle.tgz' | sha256sum -c -
           mkdir -p /tmp/bundle && tar -xzf /tmp/bundle.tgz -C /tmp/bundle
           cp /tmp/bundle/app.js /tmp/bundle/index.html /tmp/bundle/styles.css /tmp/bundle/README.md .
-          cp /tmp/bundle/logs/test-fixture.js logs/test-fixture.js
-          cp /tmp/bundle/logs/fixture/app.js /tmp/bundle/logs/fixture/index.html /tmp/bundle/logs/fixture/styles.css logs/fixture/
       - name: Commit files
         run: |
           node --check app.js
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add app.js index.html styles.css README.md logs/test-fixture.js logs/fixture/app.js logs/fixture/index.html logs/fixture/styles.css
+          git add app.js index.html styles.css README.md
           git commit -m 'Add name search to saved product lookup'
           git push
       - name: Remove this workflow
