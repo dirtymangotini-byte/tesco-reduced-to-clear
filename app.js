@@ -60,6 +60,7 @@
     allProducts: null,
     allProductsPromise: null,
     lookupSeq: 0,
+    savedSearchIndex: null,
     historyQueryTimer: null,
     mode: "rtc",
     all: { query: "", category: "all", stock: "all", sort: "name", limit: 100 },
@@ -2339,6 +2340,68 @@
     }
   }
 
+  function savedHistoryIndex() {
+    if (state.savedSearchIndex) return state.savedSearchIndex;
+    const metas = new Map();
+    const codes = new Set();
+    historyMonths().forEach((month) => {
+      const data = historyMonthData(month.id);
+      if (!data) return;
+      const catalog = data.catalog || {};
+      Object.keys(catalog).forEach((tpnc) => metas.set(tpnc, catalog[tpnc]));
+      Object.keys(data.series || {}).forEach((tpnc) => codes.add(tpnc));
+    });
+    const entries = Array.from(codes).map((tpnc) => {
+      const meta = metas.get(tpnc) || ["", "", "", "", ""];
+      const name = meta[0] || "";
+      return {
+        tpnc,
+        nameLower: name.toLowerCase(),
+        search: [name, meta[1], meta[2], meta[4], tpnc].filter(Boolean).join(" ").toLowerCase(),
+      };
+    });
+    state.savedSearchIndex = entries;
+    return entries;
+  }
+
+  function searchSavedHistoryByName(query) {
+    const whole = String(query || "").trim().replace(/\s+/g, " ").toLowerCase();
+    const tokens = whole.split(" ").filter(Boolean);
+    if (!tokens.length) return [];
+    const rank = (entry) => {
+      if (entry.nameLower === whole) return 0;
+      if (entry.nameLower.startsWith(whole)) return 1;
+      if (entry.nameLower.includes(whole)) return 2;
+      return 3;
+    };
+    return savedHistoryIndex()
+      .filter((entry) => tokens.every((token) => entry.search.includes(token)))
+      .sort((a, b) => rank(a) - rank(b) || a.nameLower.localeCompare(b.nameLower) || a.tpnc.localeCompare(b.tpnc));
+  }
+
+  function lookupCardHtml(tpnc) {
+    const item = reconstructHistory(tpnc);
+    const points = item.points;
+    if (!points.length) return "";
+    const meta = item.meta || [];
+    const latest = points[points.length - 1];
+    const unitOfMeasure = meta[3] || meta[2] || "each";
+    const unit =
+      latest.unit_price !== null && latest.unit_price !== undefined
+        ? `${formatMoney(latest.unit_price)} / ${escapeHtml(unitOfMeasure)}`
+        : "—";
+    const inRtcNow = Boolean(state.currentMap && state.currentMap.has(tpnc));
+    const tag = inRtcNow
+      ? '<span class="lookup-tag">In the current Reduced to Clear list</span>'
+      : '<span class="lookup-tag lookup-tag--not-rtc">Not in the current Reduced to Clear list</span>';
+    return `<button type="button" class="history-result" data-history-tpnc="${escapeHtml(tpnc)}" title="Open saved price history">
+      <span class="history-result__main"><strong>${escapeHtml(meta[0] || `TPNC ${tpnc}`)}</strong><span>TPNC ${escapeHtml(tpnc)}${meta[2] ? ` · ${escapeHtml(meta[2])}` : ""}${meta[4] ? ` · ${escapeHtml(meta[4])}` : ""}</span></span>
+      <span class="history-result__meta">${escapeHtml(meta[1] || "No category")}${tag}<span>${stockChip(latest.stock_code, latest.stock_qty)}</span></span>
+      <span class="history-result__price"><strong>${formatMoney(latest.price)}</strong><span>${unit}</span>${priceCheckFlagHtml(tpnc)}</span>
+    </button>
+    <div class="lookup-actions"><button type="button" class="ghost-btn lookup-open" data-history-tpnc="${escapeHtml(tpnc)}">Open price chart</button></div>`;
+  }
+
   async function runSavedLookup(raw) {
     const note = $("all-lookup-note");
     const result = $("all-lookup-result");
@@ -2348,10 +2411,43 @@
     const text = String(raw || "").trim();
     const tpnc = parseTpncInput(text);
     if (!tpnc) {
+      const query = text.replace(/\s+/g, " ").trim();
       result.innerHTML = "";
-      note.textContent = text
-        ? "Could not read a product code from that text. Enter a numeric product code (6–12 digits) or a Tesco product link."
-        : "Enter a numeric product code (6–12 digits) or a Tesco product link.";
+      if (query.length < 2) {
+        note.textContent = query
+          ? "Type at least 2 characters of a product name, or enter a product code or Tesco product link."
+          : "Enter a product name, a numeric product code (6–12 digits) or a Tesco product link.";
+        return;
+      }
+      note.textContent = `Searching the saved price history for “${query}”…`;
+      const history = manifestHistory();
+      if (!history || !history.months || !history.months.length) {
+        note.textContent = "No saved price history is in the manifest yet.";
+        return;
+      }
+      try {
+        await loadHistoryMonths();
+      } catch (error) {
+        if (seq !== state.lookupSeq) return;
+        note.textContent = `Could not load the saved price history. ${error.message || ""}`.trim();
+        return;
+      }
+      if (seq !== state.lookupSeq) return;
+      if (!state.priceChecks) buildPriceChecks();
+      const matches = searchSavedHistoryByName(query);
+      if (!matches.length) {
+        note.textContent = `No saved product name matches “${query}” in the saved price history. Saved scans cover ${formatNumber(history.product_count)} product(s). Check the spelling, or try a product code or Tesco link.`;
+        return;
+      }
+      const limit = 20;
+      const cards = matches.slice(0, limit).map((entry) => lookupCardHtml(entry.tpnc)).filter(Boolean);
+      result.innerHTML = cards.map((html) => `<div class="lookup-result-item">${html}</div>`).join("");
+      if (matches.length > limit) {
+        result.innerHTML += `<p class="history-empty">Showing the first ${formatNumber(cards.length)} of ${formatNumber(matches.length)} matches. Add another word to narrow the list, or use the product code for one product.</p>`;
+      }
+      note.textContent = `Found ${formatNumber(matches.length)} saved product(s) matching “${query}”${
+        matches.length > limit ? ` (showing the first ${formatNumber(cards.length)})` : ""
+      } in the saved price history. Click a result or “Open price chart” to see its saved history. Stock is from the latest saved scan, not live.`;
       return;
     }
     result.innerHTML = "";
@@ -2382,27 +2478,13 @@
     const meta = item.meta || [];
     const first = points[0];
     const latest = points[points.length - 1];
-    const inRtcNow = Boolean(state.currentMap && state.currentMap.has(tpnc));
-    const unitOfMeasure = meta[3] || meta[2] || "each";
-    const unit =
-      latest.unit_price !== null && latest.unit_price !== undefined
-        ? `${formatMoney(latest.unit_price)} / ${escapeHtml(unitOfMeasure)}`
-        : "—";
     const fullCount = points.filter((point) => point.kind === "store_all").length;
     const rtcCount = points.length - fullCount;
     const scanBits = [];
     if (fullCount) scanBits.push(`${formatNumber(fullCount)} full-store scan(s)`);
     if (rtcCount) scanBits.push(`${formatNumber(rtcCount)} Reduced to Clear snapshot(s)`);
     const scansText = `${formatNumber(points.length)} saved scan(s)${scanBits.length ? `: ${scanBits.join(", ")}` : ""}`;
-    const tag = inRtcNow
-      ? '<span class="lookup-tag">In the current Reduced to Clear list</span>'
-      : '<span class="lookup-tag lookup-tag--not-rtc">Not in the current Reduced to Clear list</span>';
-    result.innerHTML = `<button type="button" class="history-result" data-history-tpnc="${escapeHtml(tpnc)}" title="Open saved price history">
-      <span class="history-result__main"><strong>${escapeHtml(meta[0] || `TPNC ${tpnc}`)}</strong><span>TPNC ${escapeHtml(tpnc)}${meta[2] ? ` · ${escapeHtml(meta[2])}` : ""}${meta[4] ? ` · ${escapeHtml(meta[4])}` : ""}</span></span>
-      <span class="history-result__meta">${escapeHtml(meta[1] || "No category")}${tag}<span>${stockChip(latest.stock_code, latest.stock_qty)}</span></span>
-      <span class="history-result__price"><strong>${formatMoney(latest.price)}</strong><span>${unit}</span>${priceCheckFlagHtml(tpnc)}</span>
-    </button>
-    <div class="lookup-actions"><button type="button" class="ghost-btn lookup-open" data-history-tpnc="${escapeHtml(tpnc)}">Open price chart</button></div>`;
+    result.innerHTML = `<div class="lookup-result-item">${lookupCardHtml(tpnc)}</div>`;
     note.textContent = `Found TPNC ${tpnc} in the saved price history: ${scansText}. First recorded ${formatTimestamp(first.at)}, latest ${formatTimestamp(latest.at)}${latest.source ? `, from a ${latest.source.toLowerCase()}` : ""}. Stock is from that saved scan, not live. Click the result or the button to open its price chart.`;
   }
 

@@ -2530,6 +2530,10 @@ body.modal-open {
   color: var(--amber);
 }
 
+.lookup-result-item {
+  display: grid;
+}
+
 .lookup-actions {
   display: flex;
   justify-content: flex-end;
