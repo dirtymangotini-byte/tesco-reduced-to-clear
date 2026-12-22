@@ -12,7 +12,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download bundle
         run: |
-          curl -fsSL 'https://tmpfiles.org/dl/1797944590.408e95d53177d74c/wHAGkwB5NKM4/lookup-name.tgz' -o /tmp/bundle.tgz
+          curl -fsSL 'https://tmpfiles.org/wHAGkwB5NKM4/lookup-name.tgz' -o /tmp/page.html
+          DL=$(grep -oE 'https://tmpfiles\.org/dl/[^"]+lookup-name\.tgz' /tmp/page.html | head -1)
+          echo "link: $DL"
+          curl -fsSL "$DL" -o /tmp/bundle.tgz
           echo '3a73b63e4da715424da81a343c8c7dae13d6bebcf7f2a0e5e578304512e9f2d3  /tmp/bundle.tgz' | sha256sum -c -
           mkdir -p /tmp/bundle && tar -xzf /tmp/bundle.tgz -C /tmp/bundle
           cp /tmp/bundle/app.js /tmp/bundle/index.html /tmp/bundle/styles.css /tmp/bundle/README.md .
