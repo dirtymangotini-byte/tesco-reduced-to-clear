@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-23T14:14:16Z",
+  "generated_at": "2026-12-24T14:16:28Z",
   "default_store": "new-malden-extra",
   "stores": {
     "new-malden-extra": {
@@ -157,6 +157,21 @@
           "script": "data/site/snapshots/new-malden-extra/2026-12-23_135930.js",
           "json": "data/site/snapshots/new-malden-extra/2026-12-23_135930.json",
           "source": "data/snapshots/new-malden-extra/2026-12-23_135930/products.json"
+        },
+        {
+          "id": "2026-12-24_140206",
+          "key": "new-malden-extra/2026-12-24_140206",
+          "scanned_at": "2026-12-24T14:02:06Z",
+          "scanned_at_uk": "24/12/2026 14:02 GMT",
+          "total_rtc_products": 3357,
+          "in_stock": 1606,
+          "low_stock": 925,
+          "out_of_stock": 27,
+          "stock_unknown": 799,
+          "coverage": "expanded",
+          "script": "data/site/snapshots/new-malden-extra/2026-12-24_140206.js",
+          "json": "data/site/snapshots/new-malden-extra/2026-12-24_140206.json",
+          "source": "data/snapshots/new-malden-extra/2026-12-24_140206/products.json"
         }
       ],
       "history": {
@@ -164,22 +179,22 @@
           {
             "id": "2026-12",
             "script": "data/site/history/new-malden-extra/2026-12.js",
-            "scan_count": 16,
+            "scan_count": 18,
             "first_recorded_at": "2026-12-18T18:59:36Z",
-            "latest_recorded_at": "2026-12-23T14:06:15Z",
-            "bytes": 10984163
+            "latest_recorded_at": "2026-12-24T14:08:38Z",
+            "bytes": 11565835
           }
         ],
-        "scan_count": 16,
-        "full_scan_count": 6,
-        "rtc_scan_count": 10,
+        "scan_count": 18,
+        "full_scan_count": 7,
+        "rtc_scan_count": 11,
         "first_recorded_at": "2026-12-18T18:59:36Z",
-        "latest_recorded_at": "2026-12-23T14:06:15Z",
-        "product_count": 42257,
+        "latest_recorded_at": "2026-12-24T14:08:38Z",
+        "product_count": 43416,
         "latest_full_scan": {
-          "id": "2026-12-23_140615",
-          "at": "2026-12-23T14:06:15Z",
-          "product_count": 36134,
+          "id": "2026-12-24_140838",
+          "at": "2026-12-24T14:08:38Z",
+          "product_count": 36528,
           "month": "2026-12"
         },
         "top_drops": [
@@ -526,7 +541,7 @@
         ],
         "top_rises": [],
         "drops_file": "data/site/history/new-malden-extra/drops.js",
-        "drops_count": 32,
+        "drops_count": 34,
         "rises_count": 0
       }
     }
