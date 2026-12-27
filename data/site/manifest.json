@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T13:37:15Z",
+  "generated_at": "2026-12-27T13:47:18Z",
   "default_store": "new-malden-extra",
   "stores": {
     "new-malden-extra": {
@@ -202,6 +202,21 @@
           "script": "data/site/snapshots/new-malden-extra/2026-12-26_132338.js",
           "json": "data/site/snapshots/new-malden-extra/2026-12-26_132338.json",
           "source": "data/snapshots/new-malden-extra/2026-12-26_132338/products.json"
+        },
+        {
+          "id": "2026-12-27_133338",
+          "key": "new-malden-extra/2026-12-27_133338",
+          "scanned_at": "2026-12-27T13:33:38Z",
+          "scanned_at_uk": "27/12/2026 13:33 GMT",
+          "total_rtc_products": 3099,
+          "in_stock": 1469,
+          "low_stock": 560,
+          "out_of_stock": 27,
+          "stock_unknown": 1043,
+          "coverage": "expanded",
+          "script": "data/site/snapshots/new-malden-extra/2026-12-27_133338.js",
+          "json": "data/site/snapshots/new-malden-extra/2026-12-27_133338.json",
+          "source": "data/snapshots/new-malden-extra/2026-12-27_133338/products.json"
         }
       ],
       "history": {
@@ -209,22 +224,22 @@
           {
             "id": "2026-12",
             "script": "data/site/history/new-malden-extra/2026-12.js",
-            "scan_count": 22,
+            "scan_count": 24,
             "first_recorded_at": "2026-12-18T18:59:36Z",
-            "latest_recorded_at": "2026-12-26T13:29:42Z",
-            "bytes": 12460549
+            "latest_recorded_at": "2026-12-27T13:39:54Z",
+            "bytes": 12836403
           }
         ],
-        "scan_count": 22,
-        "full_scan_count": 9,
-        "rtc_scan_count": 13,
+        "scan_count": 24,
+        "full_scan_count": 10,
+        "rtc_scan_count": 14,
         "first_recorded_at": "2026-12-18T18:59:36Z",
-        "latest_recorded_at": "2026-12-26T13:29:42Z",
-        "product_count": 44617,
+        "latest_recorded_at": "2026-12-27T13:39:54Z",
+        "product_count": 44771,
         "latest_full_scan": {
-          "id": "2026-12-26_132942",
-          "at": "2026-12-26T13:29:42Z",
-          "product_count": 35461,
+          "id": "2026-12-27_133954",
+          "at": "2026-12-27T13:39:54Z",
+          "product_count": 35500,
           "month": "2026-12"
         },
         "top_drops": [
@@ -380,6 +395,23 @@
             "current_price": 18.0,
             "stock_status": "IN_STOCK",
             "scan_count": 3
+          },
+          {
+            "tpnc": "330751476",
+            "name": "WINALOT Monday Meaty Casseroles Chicken, Turkey, Duck in Gravy Wet Dog Food 40 x 85g",
+            "category_path": "Pets > Dog Food & Accessories > Bulk Dog Food > Bulk Wet Dog Food",
+            "size": "kg",
+            "unit_of_measure": "kg",
+            "brand": "Winalot",
+            "from_price": 15.6,
+            "to_price": 13.85,
+            "change": -1.75,
+            "percent": -11.2,
+            "from_at": "2026-12-26T13:29:42Z",
+            "to_at": "2026-12-27T13:39:54Z",
+            "current_price": 13.85,
+            "stock_status": "IN_STOCK",
+            "scan_count": 10
           },
           {
             "tpnc": "323036268",
@@ -550,29 +582,115 @@
             "current_price": 9.0,
             "stock_status": "IN_STOCK",
             "scan_count": 3
-          },
-          {
-            "tpnc": "323930344",
-            "name": "F&F Home 100% Cotton Rose Fitted Sheet Double",
-            "category_path": "Home & Furniture > F&F Home > Bedding > F&F Fitted Sheets",
-            "size": "each",
-            "unit_of_measure": "each",
-            "brand": "F&F HOME",
-            "from_price": 12.0,
-            "to_price": 11.0,
-            "change": -1.0,
-            "percent": -8.3,
-            "from_at": "2026-12-19T12:33:37Z",
-            "to_at": "2026-12-20T12:40:00Z",
-            "current_price": 11.0,
-            "stock_status": "IN_STOCK",
-            "scan_count": 3
           }
         ],
-        "top_rises": [],
+        "top_rises": [
+          {
+            "tpnc": "330750377",
+            "name": "Adventuros Training Dog Treats Rich in Salmon 115g",
+            "category_path": "Pets > Dog Food & Accessories > Puppy > Puppy Treats",
+            "size": "kg",
+            "unit_of_measure": "kg",
+            "brand": "ADVENTUROS",
+            "from_price": 1.4,
+            "to_price": 2.0,
+            "change": 0.6,
+            "percent": 42.9,
+            "from_at": "2026-12-26T13:29:42Z",
+            "to_at": "2026-12-27T13:39:54Z",
+            "current_price": 2.0,
+            "stock_status": "IN_STOCK",
+            "scan_count": 10
+          },
+          {
+            "tpnc": "311959191",
+            "name": "Nestlé Shreddies Original Malted Wheats Breakfast Cereal 1.1kg",
+            "category_path": "Groceries & Essentials > Food Cupboard > Cereals > High Fibre & Wellness Cereal",
+            "size": "kg",
+            "unit_of_measure": "kg",
+            "brand": "SHREDDIES",
+            "from_price": 4.0,
+            "to_price": 4.25,
+            "change": 0.25,
+            "percent": 6.2,
+            "from_at": "2026-12-26T13:29:42Z",
+            "to_at": "2026-12-27T13:39:54Z",
+            "current_price": 4.25,
+            "stock_status": "IN_STOCK",
+            "scan_count": 10
+          },
+          {
+            "tpnc": "312094007",
+            "name": "Nestlé Cheerios Multigrain Hoop Breakfast Cereal 800g",
+            "category_path": "Groceries & Essentials > Food Cupboard > Cereals > High Fibre & Wellness Cereal",
+            "size": "kg",
+            "unit_of_measure": "kg",
+            "brand": "CHEERIOS",
+            "from_price": 4.0,
+            "to_price": 4.25,
+            "change": 0.25,
+            "percent": 6.2,
+            "from_at": "2026-12-26T13:29:42Z",
+            "to_at": "2026-12-27T13:39:54Z",
+            "current_price": 4.25,
+            "stock_status": "IN_STOCK",
+            "scan_count": 10
+          },
+          {
+            "tpnc": "281381417",
+            "name": "Lancashire Farm Fat Free Natural Yogurt 1kg",
+            "category_path": "Groceries & Essentials > Food Cupboard > World Foods > South Asian",
+            "size": "kg",
+            "unit_of_measure": "kg",
+            "brand": "LANCASHIRE",
+            "from_price": 2.25,
+            "to_price": 2.3,
+            "change": 0.05,
+            "percent": 2.2,
+            "from_at": "2026-12-26T13:29:42Z",
+            "to_at": "2026-12-27T13:39:54Z",
+            "current_price": 2.3,
+            "stock_status": "IN_STOCK",
+            "scan_count": 10
+          },
+          {
+            "tpnc": "281381884",
+            "name": "Lancashire Farm Whole Milk Yogurt 1Kg",
+            "category_path": "Groceries & Essentials > Food Cupboard > World Foods > South Asian",
+            "size": "kg",
+            "unit_of_measure": "kg",
+            "brand": "LANCASHIRE",
+            "from_price": 2.25,
+            "to_price": 2.3,
+            "change": 0.05,
+            "percent": 2.2,
+            "from_at": "2026-12-26T13:29:42Z",
+            "to_at": "2026-12-27T13:39:54Z",
+            "current_price": 2.3,
+            "stock_status": "IN_STOCK",
+            "scan_count": 10
+          },
+          {
+            "tpnc": "294237345",
+            "name": "Lancashire Farm Greek Style Yogurt 1Kg",
+            "category_path": "Groceries & Essentials > Food Cupboard > World Foods > South Asian",
+            "size": "kg",
+            "unit_of_measure": "kg",
+            "brand": "LANCASHIRE FARM",
+            "from_price": 3.2,
+            "to_price": 3.25,
+            "change": 0.05,
+            "percent": 1.6,
+            "from_at": "2026-12-26T13:29:42Z",
+            "to_at": "2026-12-27T13:39:54Z",
+            "current_price": 3.25,
+            "stock_status": "IN_STOCK",
+            "scan_count": 10
+          }
+        ],
         "drops_file": "data/site/history/new-malden-extra/drops.js",
-        "drops_count": 33,
-        "rises_count": 0
+        "drops_count": 43,
+        "rises_count": 6
       }
     }
   }
