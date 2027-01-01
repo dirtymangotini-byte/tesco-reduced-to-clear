@@ -1,0 +1,19 @@
+Tesco Reduced to Clear - New Malden Extra (store 2934)
+Scanned: 01/01/2027 15:06 GMT (2027-01-01T15:06:39Z)
+Products found: 3074
+Stock: 1299 in stock, 490 low stock, 25 out of stock, 1260 unknown
+Marketplace Reduced to Clear rows skipped: 0
+Category scan: 225 pages; 40099 category rows inspected; search supplement: 18 pages; total 137 HTTP requests, 0 cache hits
+Categories: 14 of 15 superdepartments walked in 3 sort orders; 14 category lists read to the end, 0 capped lists split into children, 0 capped leaf shelves, 0 errors; excluded: Marketplace
+Rechecked previous product IDs: 2999 checked, 2995 still Reduced to Clear
+Coverage: expanded all-listings scan (all non-Marketplace categories in 3 sort orders, sale/clothing searches in 3 sort orders, previous IDs rechecked).
+Coverage note: Walked all 14 non-Marketplace superdepartments by category in 3 sort orders with the offers and productSource Ghs filters; 14 category lists were read to the end (0 capped lists split into children, 0 capped leaf shelves). Also walked the sale and clothing searches in 3 sort orders and rechecked 2999 previously known product codes (2995 still Reduced to Clear). Excluded superdepartments: Marketplace. Products hidden from every online listing that were never seen before, and in-store-only reductions, cannot be reached.
+Supplied product IDs checked: 2 requested, 2 with Reduced to Clear.
+Top categories:
+  3035  Clothing & Accessories
+    25  Parties & Seasonal
+    13  Home & Furniture
+     1  (unknown)
+CSV:  data/snapshots/new-malden-extra/2027-01-01_150639/products.csv
+JSON: data/snapshots/new-malden-extra/2027-01-01_150639/products.json
+Summary JSON: data/snapshots/new-malden-extra/2027-01-01_150639/summary.json
